@@ -1,0 +1,17 @@
+# SegFormer MiT-B2 + full-resolution refinement head, 2-channel output
+model: segformer
+model_kw: {backbone: nvidia/mit-b2}
+crop: [512, 1024]
+batch_size: 6
+samples_per_epoch: 4800
+epochs: 30
+lr: 1.0e-4
+weight_decay: 1.0e-2
+warmup_steps: 500
+curve_pos_weight: 20.0
+stroke_weight: 0.5
+amp: true
+workers: 4
+val_every: 2
+val_max_items: 120
+seed: 42

@@ -1,0 +1,172 @@
+"""Backend for the app: digitise a photo, classify the result, build outputs and exports.
+
+Artefacts folder layout (produced by training + export; not committed):
+    model.onnx                 segmentation (2-channel), or model_ts.pt (TorchScript)
+    canonical/template.png     page template + canonical_layout.json
+    classifier.onnx            PTB-XL classifier on layout-masked 100 Hz input
+    classifier.json            {"classes": [...], "thresholds": {...}}
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+
+from .classify.ptbxl import CLASSES, apply_layout
+from .constants import LEADS
+from .pipeline import Canonical, Digitiser, Result
+from .quality import summary
+
+ALERT_TEXT = {
+    "NORM": "Normal ECG",
+    "MI": "Possible myocardial infarction",
+    "STTC": "ST/T changes",
+    "CD": "Conduction disturbance",
+    "HYP": "Hypertrophy",
+    "AFIB": "Atrial fibrillation",
+}
+STATUS_COLOUR = {"ok": (40, 160, 40), "check": (0, 165, 255), "unreadable": (40, 40, 220)}  # BGR
+
+
+def _onnx_session(path: Path):
+    import onnxruntime as ort
+
+    return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+
+
+@dataclass
+class Analysis:
+    result: Result
+    probs: dict[str, float]
+    alerts: list[str]
+    message: str
+
+
+class ECGApp:
+    def __init__(self, artifacts: str | Path):
+        art = Path(artifacts)
+        from .segment.infer import predict_page, predict_page_onnx
+
+        if (art / "model.onnx").exists():
+            seg = _onnx_session(art / "model.onnx")
+            predict = lambda rgb: predict_page_onnx(seg, rgb)  # noqa: E731
+        else:
+            import torch
+
+            ts = torch.jit.load(str(art / "model_ts.pt"), map_location="cpu").eval()
+            predict = lambda rgb: predict_page(ts, rgb)  # noqa: E731
+        self.digitiser = Digitiser(predict, Canonical.load(art / "canonical"))
+        self.clf = _onnx_session(art / "classifier.onnx") if (art / "classifier.onnx").exists() else None
+        meta = art / "classifier.json"
+        self.clf_meta = json.loads(meta.read_text()) if meta.exists() else {"classes": CLASSES, "thresholds": {}}
+
+    def classifier_input(self, res: Result) -> np.ndarray:
+        """Digitised leads -> (1, 12, 1000) layout-masked 100 Hz array."""
+        x = np.zeros((12, 1000), np.float32)
+        for l, sig in res.signals.items():
+            tr = res.traces[l]
+            i0, i1 = int(round(tr.t0 * 100)), int(round(tr.t1 * 100))
+            src_t = tr.t0 + np.arange(sig.size) / res.fs
+            x[LEADS.index(l), i0:i1] = np.interp(np.arange(i0, i1) / 100.0, src_t, sig)
+        return apply_layout(x)[None]
+
+    def analyse(self, img_bgr: np.ndarray, fs: int = 500, mode: str = "template") -> Analysis:
+        res = self.digitiser(img_bgr, fs=fs, mode=mode)
+        probs, alerts = {}, []
+        if self.clf is not None:
+            logits = self.clf.run(None, {self.clf.get_inputs()[0].name: self.classifier_input(res)})[0][0]
+            p = 1 / (1 + np.exp(-logits))
+            probs = {c: float(v) for c, v in zip(self.clf_meta["classes"], p)}
+            thr = self.clf_meta.get("thresholds", {})
+            alerts = [f"{ALERT_TEXT[c]} (p = {probs[c]:.2f})" for c in self.clf_meta["classes"]
+                      if c != "NORM" and probs[c] >= thr.get(c, 0.5)]
+            unreadable = [l for l, q in res.quality.items() if q.status == "unreadable"]
+            if unreadable and alerts:
+                alerts.append(f"Interpret with care: {', '.join(unreadable)} unreadable")
+        return Analysis(res, probs, alerts, summary(res.quality))
+
+    # ------------------------------------------------------------------ outputs
+    @staticmethod
+    def overlay(res: Result) -> np.ndarray:
+        """Rectified page with each lead's extracted trace drawn in its quality colour (RGB)."""
+        img = res.rectified.copy()
+        g = {lg.lead: lg for lg in res.geom.leads if not (lg.lead == "II" and lg.t1 - lg.t0 < 10)}
+        ppmm = res.geom.px_per_mm
+        for l, sig in res.signals.items():
+            lg = g[l]
+            xs = lg.x0 + np.arange(sig.size) / res.fs * 25 * ppmm
+            ys = lg.baseline_y - (sig - np.median(sig)) * 10 * ppmm
+            pts = np.stack([xs, ys], 1).astype(np.int32).reshape(-1, 1, 2)
+            cv2.polylines(img, [pts], False, STATUS_COLOUR[res.quality[l].status], 2, cv2.LINE_AA)
+        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+    @staticmethod
+    def plot(res: Result):
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        fig, axes = plt.subplots(13, 1, figsize=(12, 15), sharex=True)
+        for ax, l in zip(axes, LEADS + ["II"]):
+            tr = res.traces[l]
+            t = tr.t0 + np.arange(tr.signal_mv.size) / res.fs
+            q = res.quality[l].status
+            colour = {"ok": "k", "check": "tab:orange", "unreadable": "tab:red"}[q]
+            ax.plot(t, tr.signal_mv, lw=0.8, color=colour)
+            ax.set_ylabel(l if ax is not axes[-1] else "II (10 s)", rotation=0, ha="right", va="center")
+            ax.set_xlim(0, 10)
+            ax.grid(alpha=0.3)
+        axes[-1].set_xlabel("time (s)")
+        fig.tight_layout()
+        return fig
+
+    @staticmethod
+    def quality_table(res: Result) -> pd.DataFrame:
+        return pd.DataFrame([{"lead": l, "status": q.status, "coverage": round(q.coverage, 2),
+                              "confidence": round(q.mean_conf, 2), "notes": "; ".join(q.reasons)}
+                             for l, q in res.quality.items()])
+
+    @staticmethod
+    def to_csv(res: Result, path: str | Path) -> Path:
+        """One column per lead on a common 10 s time base; NaN outside each lead's printed window."""
+        n = int(round(10 * res.fs))
+        df = pd.DataFrame({"time_s": np.arange(n) / res.fs})
+        for l in LEADS:
+            col = np.full(n, np.nan)
+            tr = res.traces[l]
+            i0 = int(round(tr.t0 * res.fs))
+            col[i0:i0 + tr.signal_mv.size] = tr.signal_mv[: n - i0]
+            df[l] = col
+        df.to_csv(path, index=False, float_format="%.4f")
+        return Path(path)
+
+    @staticmethod
+    def to_wfdb_zip(res: Result, path: str | Path, record: str = "digitised") -> Path:
+        """WFDB record (.hea/.dat), gaps as 0 mV, zipped."""
+        import tempfile
+
+        import wfdb
+
+        n = int(round(10 * res.fs))
+        sig = np.zeros((n, 12))
+        for k, l in enumerate(LEADS):
+            tr = res.traces[l]
+            i0 = int(round(tr.t0 * res.fs))
+            sig[i0:i0 + tr.signal_mv.size, k] = tr.signal_mv[: n - i0]
+        with tempfile.TemporaryDirectory() as tmp:
+            wfdb.wrsamp(record, fs=res.fs, units=["mV"] * 12, sig_name=LEADS, p_signal=sig, fmt=["16"] * 12,
+                        write_dir=tmp)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                for ext in ("hea", "dat"):
+                    z.write(Path(tmp) / f"{record}.{ext}", f"{record}.{ext}")
+        Path(path).write_bytes(buf.getvalue())
+        return Path(path)

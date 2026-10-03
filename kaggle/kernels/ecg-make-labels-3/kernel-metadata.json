@@ -1,0 +1,19 @@
+{
+  "id": "mitengandhi/ecg-make-labels-3",
+  "title": "ecg-make-labels-3",
+  "code_file": "run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "false",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "mitengandhi/ecgdigit-code"
+  ],
+  "competition_sources": [
+    "physionet-ecg-image-digitization"
+  ],
+  "kernel_sources": [],
+  "model_sources": []
+}

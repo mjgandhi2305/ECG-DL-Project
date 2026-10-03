@@ -1,0 +1,308 @@
+# ECG photo → digital 12-lead ECG
+
+Take a phone photo or scan of a paper ECG and get back:
+
+* the **12-lead digital signal** (mV, at the record's sampling rate),
+* a **quality flag per lead** ("re-take, lead V3 unreadable" instead of a confident wrong trace),
+* **automated alerts** (AFib, ST changes, ... from a PTB-XL classifier),
+* an **export** of the signal (CSV / WFDB).
+
+Built on the PhysioNet "Digitization of ECG Images" Kaggle rerun (2025), PTB-XL and ecg-image-kit.
+Project spec: [`Claude.md`](Claude.md).
+
+> This repo holds **code only**. Datasets, generated images, labels, embeddings and model
+> weights are not committed (see `.gitignore`); everything is reproducible from the scripts below.
+
+---
+
+## Status
+
+| Phase | Component | Status |
+| --- | --- | --- |
+| 1 | Competition metric (official copy + tests) | ✅ done |
+| 1 | Label generation: geometry fit on clean render → curve + stroke targets | ✅ done |
+| 1 | Registration clean → degraded (SIFT + homography + TPS + label-driven refinement, QC) | ✅ done (LoFTR fallback written, untested) |
+| 1 | Viterbi signal extraction + calibration | ✅ done |
+| 1 | Fixed 3x4 + rhythm layout estimation | ✅ done |
+| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ✅ code done, full training on Kaggle next |
+| 1 | Training loop with metric-based validation | ✅ verified locally (15.2 dB on an unseen record after 3 min) |
+| 1 | Competition record → PTB-XL id matching, train/val/test split | ✅ method verified on 544 records; full run on Kaggle |
+| 1 | Test-time rectification: template mode (SIFT + grid refinement) | ✅ done; generic mode written, untested on photos |
+| 1 | End-to-end digitiser (`pipeline.py`) + per-lead quality v1 | ✅ runs; quality flags not calibrated yet |
+| 1 | Kaggle kernels: matching, labels (4 shards), training, offline submission | ✅ written; matching + labels running |
+| 1 | TorchScript / ONNX export | ✅ verified (ONNX vs PyTorch max diff 2e-4) |
+| 2 | YOLO lead/calibration-pulse detector (ecg-image-kit synthetic boxes) | ⬜ |
+| 2 | ecg-image-kit synthetic pretraining data from PTB-XL | ⬜ |
+| 3 | Per-lead uncertainty (ensemble disagreement / predicted SNR) | ⬜ |
+| 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ code done + debug run; full training on Kaggle next |
+| 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ⬜ |
+| 4 | Gradio app (ONNX Runtime): overlay, 12-lead plot, quality table, alerts, CSV/WFDB export | ✅ runs end to end with placeholder models |
+
+---
+
+## Pipeline
+
+```text
+ photo / scan
+     │
+     ▼
+ ┌──────────────────────────┐   template mode (competition layout): SIFT + homography + TPS
+ │ 1. Rectification          │   against the ecg-image-kit page template
+ │    → canonical page frame │   generic mode (any printout): page corners + grid deskew + grid scale
+ └──────────────────────────┘   output: 2200x1700 px page at 200 DPI (7.874 px/mm)
+     │
+     ▼
+ ┌──────────────────────────┐   U-Net (ResNet34) or SegFormer (MiT-B2 + full-res head)
+ │ 2. Trace segmentation     │   tiled 512x1024 inference, 2 output channels:
+ │    (2-channel)            │     ch0 curve  – column-wise heatmap of the signal value
+ └──────────────────────────┘     ch1 stroke – full ink stroke of the trace (auxiliary)
+     │
+     ▼
+ ┌──────────────────────────┐   Phase 1: fixed 3x4 + rhythm-strip layout from row profile
+ │ 3. Layout                 │   Phase 2: YOLO detector for lead boxes + calibration pulse
+ └──────────────────────────┘
+     │
+     ▼
+ ┌──────────────────────────┐   per lead: Viterbi path (−log p emission + λ|Δy| transition,
+ │ 4. Signal extraction      │   exact O(H·W) L1 distance-transform DP), sub-pixel refine,
+ └──────────────────────────┘   px → mV (10 mm/mV) and px → s (25 mm/s), resample to fs
+     │
+     ▼
+ ┌──────────────────────────┐
+ │ 5. Per-lead quality       │   coverage / confidence along the path, ensemble disagreement
+ └──────────────────────────┘   → ok / check / unreadable
+     │
+     ▼
+ ┌──────────────────────────┐
+ │ 6. Diagnosis + alerts     │   1D-CNN trained on PTB-XL (NORM/MI/STTC/CD/HYP + AFib)
+ └──────────────────────────┘
+```
+
+---
+
+## Data
+
+| Dataset | Use | Where |
+| --- | --- | --- |
+| PhysioNet – Digitization of ECG Images (Kaggle 2025) | Images + ground-truth signals for training/eval | `kaggle competitions download -c physionet-ecg-image-digitization` (~85 GB; used inside Kaggle notebooks, a small subset locally) |
+| PTB-XL 1.0.3 | Record matching, classifier, synthetic data | physionet.org/content/ptb-xl |
+| ecg-image-kit | Synthetic images with lead boxes (YOLO, pretraining) | github.com/alphanumericslab/ecg-image-kit |
+
+**What the competition data looks like (checked on the data itself):**
+
+* `train.csv`: 977 records, `fs` ∈ {250, 256, 500, 512, 1000, 1025} Hz (≈163 each), always 10 s.
+* `train/{id}/{id}.csv`: 12 columns; short leads hold values only inside their 2.5 s window
+  (NaN elsewhere), lead II is the full 10 s rhythm strip → standard **3x4 + II rhythm** layout.
+* 9 images per record: `0001` clean ecg-image-kit render (2200×1700, 200 DPI); `0003`/`0011` colour scans,
+  `0004`/`0012` B/W scans, `0005` phone photo, `0006` photo of a screen, `0009` stained/wrinkled photo,
+  `0010` photo of colour print.
+* The header of every image shows `ID: NNNNN_hr`: **the competition ECGs are PTB-XL records**
+  (resampled). This matters for leakage in the downstream classifier (see Decisions).
+* Submission: one row per sample, `id = {image_id}_{row}_{lead}`, `value` in mV;
+  short leads have `fs·2.5` rows, II has `fs·10`.
+
+**Metric** (`src/ecgdigit/metrics.py`, copied from the official Kaggle metric notebook and
+unit-tested against its doctests): per lead, the prediction may shift up to ±0.2 s in time and any
+amount vertically (both optimised away); signal and noise power are summed over the 12 leads into one
+linear SNR per image; final score = `10·log10(mean of linear SNRs)`.
+
+---
+
+## How the training labels are made
+
+The degraded photos/scans have no pixel labels, so they are derived:
+
+1. **Fit the geometry of the clean `0001` render.** The ground-truth signal is slid over the image's dark
+   (non-red) pixels to find the t = 0 column, px/mm and the 4 row baselines.
+   Result on all dev records: **identical layout** (x0 = 117.75 px, 7.874 px/mm = 200 DPI,
+   baselines 707.75 / 991.25 / 1274.5 / 1534.0 px).
+2. **Render two targets** in that frame: `curve` (in every pixel column, a σ = 1 px Gaussian at the
+   true signal value at the column's centre time) and `stroke` (the polyline drawn 3 px thick).
+3. **Register `0001` → each degraded image**: SIFT (20k features) → ratio test → MAGSAC homography →
+   thin-plate spline on the residuals.
+4. **Label-driven refinement**: for overlapping 160 px tiles, find the sub-pixel shift that moves
+   the label curve onto the most ink; fit a smooth TPS correction field; 2 iterations.
+5. **QC**: per 256 px tile residual offset; pass if ≥ 90 % of tiles are within 1.5 px. Failing pairs
+   retry with LoFTR (kornia) and are otherwise dropped.
+6. Warp the degraded image into the canonical frame → training pair (image, curve, stroke).
+
+| Dev records (4 × 8 degraded) | tiles within 1.5 px |
+| --- | --- |
+| homography + TPS | 0.85 |
+| + label-driven refinement | **0.99** |
+| pairs passing QC | 35 / 36 (one `0010` photo fails) |
+
+Script: `scripts/make_labels.py` (multi-process, `--shard i/n` to stay under Kaggle's 20 GB output).
+
+---
+
+## Key findings so far
+
+**Why a column-wise target (and not only a trace mask).** On synthetic ECGs with a *perfect*
+prediction, extracting the signal from a full-stroke mask cuts off the tips of sharp QRS peaks:
+on steep strokes one pixel column contains a long vertical run, and the smoothed path takes the short way
+through it. A target that marks one point per column (the true value at the column centre) removes
+the ambiguity:
+
+| Perfect-prediction ceiling (synthetic) | 8 px/mm | 4 px/mm |
+| --- | --- | --- |
+| stroke mask + Viterbi | 10–11.5 dB | 3–4 dB |
+| column-wise curve + Viterbi | **23.6–24.5 dB** | **20.5–21.4 dB** |
+
+**Overlapping lead bands.** Large QRS complexes cross into the neighbouring row. Cropping each lead
+at the midpoint between baselines clips them. Searching ±0.75 row spacing (Viterbi continuity keeps
+the path on its own trace) raises the perfect-label ceiling on the real dev records from
+25.9 dB to **29.1 dB**.
+
+**Time-scale precision matters.** A 0.15 % horizontal scale error drifts 7 samples over the 10 s
+rhythm strip and costs ~8 dB, because the metric only removes one constant time shift per lead.
+The time extent is therefore taken from the curve map, which has no stroke thickness.
+
+**Competition ↔ PTB-XL matching.** Lead II resampled to 100 Hz is correlated against all 21,799
+PTB-XL records; the top 5 are re-ranked by the median per-lead correlation over the visible windows (a
+median, because one record has a corrupted 32 mV V6). On the 544 records checked locally, every one
+matched with correlation ≥ 0.978 and a margin ≥ 0.18 over the runner-up. The 4 dev records match exactly
+the ids printed on their images (14823, 2570, 11899, 4033).
+
+**Test-time rectification is the main gap.** Same small model, same held-out record:
+
+| Rectification | Mean error vs label-refined warp | End-to-end SNR |
+| --- | --- | --- |
+| oracle (label-refined, training labels) | – | 15.2 dB |
+| template SIFT + homography/TPS | median 1.4 px, p95 10 px | 10.9 dB |
+| + grid refinement (per-tile NCC of grid lines vs template, TPS) | median 0.95 px, p95 3.9 px | **12.8 dB** |
+
+The template has few features at the right edge of the page, so the homography alone drifts
+(about 6 px at x ≈ 1900), stretching time inside V4–V6 and the end of the rhythm strip.
+Two things fixed collapsed homographies: one-to-one matching and a plausibility check on the
+mapped page quad. A first grid-refinement attempt (morphological line filter + phase correlation)
+failed: the filter erased the dashed minor lines and phase correlation aliased to the wrong grid
+period. Snapping each lead's time extent to the predicted curve did not help (−1.2 dB).
+
+## Downstream classifier
+
+* **Labels**: the standard PTB-XL superclasses (NORM, MI, STTC, CD, HYP: any diagnostic SCP statement mapping
+  to the class) + AFib (rhythm statement `AFIB`, 1,514 records).
+* **Input**: 100 Hz, **layout-masked**. Each lead is kept only in its 2.5 s print window, lead II in full,
+  and each lead's mean is removed (digitised leads have arbitrary vertical offsets). This is exactly
+  what the digitiser can recover from a 3x4 + rhythm printout.
+* **Augmentations** mimic digitisation errors: per-lead time jitter (±30 ms), gain error (±15 %),
+  noise, baseline wander.
+* **Model**: xresnet1d50 (fastai-style 1D ResNet, kernel 5, concat avg+max pooling), BCE, AdamW + one-cycle.
+* **Splits**: PTB-XL folds 1–8 train (minus every competition record), fold 9 val (thresholds tuned for F1),
+  fold 10 test.
+* **Application-level proof** (next): on competition records in folds 9–10, compare the predictions from the
+  digitised signal with those from the original signal.
+
+## App
+
+`python app/app.py --artifacts artifacts/app` (Gradio). Upload a photo and it returns:
+
+* the rectified page with each extracted lead drawn in its quality colour (green ok / orange check / red unreadable),
+* a 12-lead plot plus the 10 s rhythm strip,
+* a per-lead quality table and a one-line verdict ("Re-take the photo: lead V3 unreadable"),
+* classifier probabilities and alerts above the tuned thresholds,
+* exports: CSV (common 10 s time base, NaN outside each lead's printed window) and WFDB (.hea/.dat, zipped).
+
+`artifacts/app/` holds `model.onnx` (segmentation), `canonical/` (template + layout), `classifier.onnx`
+and `classifier.json` (classes, thresholds). All are produced by the training and export scripts, and none are committed.
+
+---
+
+## Decisions log
+
+| Topic | Decision |
+| --- | --- |
+| Compute | Hybrid: develop locally (Apple M4 Pro, MPS) on subsets, train on Kaggle GPUs |
+| Scope | Phased MVP: end-to-end baseline first, then detector / uncertainty / classifier / app |
+| Segmentation | Train **both** U-Net and SegFormer and compare |
+| Seg output | 2 channels: column-wise curve (for extraction) + full stroke (auxiliary) |
+| Resolution | Canonical 200 DPI page, 512×1024 training crops, tiled inference |
+| Layout | Fixed 3x4 crop in Phase 1 → YOLO (ultralytics, AGPL-3.0) in Phase 2 |
+| Labels | Registration of clean render to degraded images + ecg-image-kit synthetic pretraining |
+| Registration | Classical first (SIFT/homography/TPS), LoFTR fallback |
+| Rectification at test time | Template mode (competition layout, Kaggle) + generic mode (app) |
+| Splits | Competition records mapped to PTB-XL ids; PTB-XL folds 9–10 held out for the digitiser **and** the classifier |
+| Classifier | PTB-XL, 5 superclasses + AFib; trained on folds 1–8 with all competition records removed |
+| App | Gradio |
+| Kaggle | Also make late submissions to the competition |
+
+Implementation defaults (changeable in `configs/`): U-Net ResNet34 encoder with scSE decoder attention;
+SegFormer `nvidia/mit-b2`; loss = weighted BCE + Dice on the curve, BCE + Dice on the stroke (×0.5);
+AdamW, cosine schedule, AMP.
+
+---
+
+## Repository layout
+
+```text
+src/ecgdigit/
+  constants.py         leads, paper speed/gain, 3x4 + rhythm layout
+  metrics.py           official competition metric (+ array helpers)
+  render.py            synthetic ECG renderer, curve/stroke target rendering
+  extract.py           Viterbi trace extraction + calibration
+  digitise.py          probability maps + geometry → 12 lead signals
+  labels.py            geometry fit on clean renders, target generation
+  registration.py      SIFT/LoFTR registration, TPS, label-driven + grid refinement, QC, warping
+  rectify.py           generic rectification: page quad, deskew, grid scale
+  pipeline.py          end-to-end Digitiser (template / generic mode)
+  quality.py           per-lead quality flags (coverage, amplitude, ensemble SNR)
+  app_backend.py       app logic: analyse, overlay, plots, CSV/WFDB export
+  classify/            PTB-XL labels + layout masking, xresnet1d, training
+  kaggle_env.py        input discovery inside Kaggle kernels
+  layout/fixed.py      fixed 3x4 + rhythm layout estimation
+  data/kaggle_ecg.py   competition data access
+  segment/             models (U-Net, SegFormer), data/augmentations, losses, tiled inference,
+                       training, TorchScript/ONNX export
+scripts/
+  make_labels.py       build canonical-frame training data (registration + QC)
+  match_ptbxl.py       competition record → PTB-XL ecg_id, split by PTB-XL folds
+  make_template.py     page template + layout constants for test-time rectification
+  predict_submission.py  offline submission writer
+kaggle/
+  push_code.py         upload code as private dataset mitengandhi/ecgdigit-code
+  push_models.py       upload TorchScript weights + template as mitengandhi/ecgdigit-models
+  kernels.py           define / push / poll / download the Kaggle kernels
+app/app.py             Gradio UI
+configs/               training configs (unet.yaml, segformer.yaml, debug_local.yaml)
+tests/                 pytest: metric vs official doctests, extraction round-trips, layout masking
+```
+
+---
+
+## Setup
+
+```bash
+conda create -n ecg python=3.11 -y && conda activate ecg
+pip install -e ".[train,app,dev]"
+pytest -q                       # metric + extraction round-trip tests
+```
+
+Kaggle API: put your token in `~/.kaggle/access_token` (never commit it) and accept the competition rules.
+
+```bash
+# 1. upload the code, then run the Kaggle jobs (all private)
+python kaggle/push_code.py -m "msg"
+python kaggle/kernels.py push ecg-match-ptbxl ecg-make-labels-0 ecg-make-labels-1 ecg-make-labels-2 ecg-make-labels-3
+python kaggle/kernels.py push ecg-train-unet ecg-train-segformer      # after the above finish
+python kaggle/kernels.py status
+python kaggle/kernels.py output ecg-train-unet                        # -> outputs/ecg-train-unet/
+
+# 2. template + weights for inference, then the offline submission kernel
+python scripts/make_template.py --labels <labels dir> --out artifacts/canonical
+python kaggle/push_models.py --ckpt outputs/ecg-train-unet/run_unet/best.pt --canonical artifacts/canonical
+python kaggle/kernels.py push ecg-submit
+kaggle competitions submit -c physionet-ecg-image-digitization -f submission.csv \
+    -k mitengandhi/ecg-submit -v <VERSION> -m "message"
+
+# local development on a few records
+python scripts/make_labels.py --data-root data/raw --out data/labels_dev --workers 4 --only-local
+python -m ecgdigit.segment.train --config configs/debug_local.yaml --labels data/labels_dev \
+    --data-root data/raw --splits <splits.csv> --out runs/debug
+```
+
+---
+
+## Results
+
+*To be filled in as training runs finish (val SNR per image type, U-Net vs SegFormer, end-to-end).*

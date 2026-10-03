@@ -1,0 +1,13 @@
+# Tiny local smoke test (M4 / MPS)
+model: unet
+model_kw: {encoder: resnet34}
+crop: [256, 512]
+batch_size: 2
+samples_per_epoch: 8
+epochs: 1
+lr: 3.0e-4
+amp: false
+workers: 0
+val_every: 1
+val_max_items: 2
+seed: 0

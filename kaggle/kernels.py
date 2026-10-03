@@ -1,0 +1,142 @@
+"""Define, write and push the project's Kaggle kernels (all private).
+
+    python kaggle/kernels.py write                 # (re)generate kaggle/kernels/<slug>/
+    python kaggle/kernels.py push ecg-match-ptbxl  # upload + run one kernel
+    python kaggle/kernels.py status                # run status of every kernel
+    python kaggle/kernels.py output ecg-train-unet # download a kernel's output to outputs/<slug>/
+
+Every kernel attaches the code dataset (kaggle/push_code.py) and imports from it.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+USER = "mitengandhi"
+COMP = "physionet-ecg-image-digitization"
+CODE_DS = f"{USER}/ecgdigit-code"
+MODELS_DS = f"{USER}/ecgdigit-models"  # TorchScript weights + canonical template (kaggle/push_models.py)
+PTBXL_DS = "garethwmch/ptb-xl-1-0-3"  # PTB-XL 1.0.3; checksums verified against PhysioNet's SHA256SUMS
+N_LABEL_SHARDS = 4
+HERE = Path(__file__).resolve().parent
+
+BOOT = '''import glob, os, subprocess, sys
+from pathlib import Path
+
+code = next(Path(p).parent for p in glob.glob("/kaggle/input/**/ECGDIGIT_CODE", recursive=True))
+sys.path.insert(0, str(code / "src"))
+os.environ["PYTHONPATH"] = str(code / "src") + os.pathsep + os.environ.get("PYTHONPATH", "")
+from ecgdigit import kaggle_env as K
+
+
+def sh(cmd):
+    print("$", cmd, flush=True)
+    subprocess.run(cmd, shell=True, check=True)
+
+
+'''
+
+TRAIN_BODY = '''sh("pip install -q segmentation-models-pytorch==0.5.0 albumentations==2.0.8")
+comp = K.competition_root()
+labels = K.merge_label_dirs("/tmp/labels")  # symlinks outside /kaggle/working (not saved as output)
+splits = K.find_file("splits.csv")
+sh(f"python -m ecgdigit.segment.train --config {code}/configs/{CONFIG}.yaml --labels {labels} "
+   f"--data-root {comp} --splits {splits} --out /kaggle/working/run_{CONFIG}")
+'''
+
+
+def kernels() -> dict[str, dict]:
+    ks = {
+        "ecg-match-ptbxl": dict(
+            title="ecg-match-ptbxl", gpu=False,
+            datasets=[CODE_DS, PTBXL_DS], kernels=[],
+            body='''sh("pip install -q wfdb")
+sh(f"python {code}/scripts/match_ptbxl.py --comp-root {K.competition_root()} --ptbxl {K.ptbxl_root()} "
+   f"--out /kaggle/working/splits.csv")
+'''),
+    }
+    for i in range(N_LABEL_SHARDS):
+        ks[f"ecg-make-labels-{i}"] = dict(
+            title=f"ecg-make-labels-{i}", gpu=False, datasets=[CODE_DS], kernels=[],
+            body=f'''sh(f"python {{code}}/scripts/make_labels.py --data-root {{K.competition_root()}} "
+   f"--out /kaggle/working/labels --workers 4 --shard {i}/{N_LABEL_SHARDS}")
+''')
+    label_kernels = [f"{USER}/ecg-make-labels-{i}" for i in range(N_LABEL_SHARDS)] + [f"{USER}/ecg-match-ptbxl"]
+    for cfg in ("unet", "segformer"):
+        ks[f"ecg-train-{cfg}"] = dict(
+            title=f"ecg-train-{cfg}", gpu=True, datasets=[CODE_DS], kernels=label_kernels,
+            body=f'CONFIG = "{cfg}"\n' + TRAIN_BODY)
+    ks["ecg-train-classifier"] = dict(
+        title="ecg-train-classifier", gpu=True, datasets=[CODE_DS, PTBXL_DS], kernels=[f"{USER}/ecg-match-ptbxl"],
+        body='''sh("pip install -q wfdb")
+sh(f"python -m ecgdigit.classify.train --ptbxl {K.ptbxl_root()} --splits {K.find_file('splits.csv')} "
+   f"--out /kaggle/working/run_clf --epochs 40 --cache /tmp/ptbxl100.npy")
+''')
+    # Application-level proof on held-out records (PTB-XL folds 9/10): SNR per type + diagnosis agreement
+    ks["ecg-eval"] = dict(
+        title="ecg-eval", gpu=True, datasets=[CODE_DS, PTBXL_DS, MODELS_DS],
+        kernels=[f"{USER}/ecg-match-ptbxl", f"{USER}/ecg-train-classifier"],
+        body='''sh("pip install -q wfdb")
+models = K.find_file("model_ts.pt").parent
+for split in ("val", "test"):
+    sh(f"python {code}/scripts/eval_end_to_end.py --data-root {K.competition_root()} --ptbxl {K.ptbxl_root()} "
+       f"--splits {K.find_file('splits.csv')} --seg-model {models}/model_ts.pt --canonical {models}/canonical "
+       f"--classifier {K.find_file('best.pt')} --split {split} --out /kaggle/working/eval_{split}")
+''')
+    # Offline code-competition submission: no internet, only torch/cv2/numpy/scipy/pandas needed.
+    ks["ecg-submit"] = dict(
+        title="ecg-submit", gpu=True, internet=False, datasets=[CODE_DS, MODELS_DS], kernels=[],
+        body='''models = K.find_file("model_ts.pt").parent
+sh(f"python {code}/scripts/predict_submission.py --data-root {K.competition_test_root()} "
+   f"--model {models}/model_ts.pt --canonical {models}/canonical --out /kaggle/working/submission.csv")
+''')
+    return ks
+
+
+def write():
+    for slug, k in kernels().items():
+        d = HERE / "kernels" / slug
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "run.py").write_text(BOOT + k["body"])
+        meta = {
+            "id": f"{USER}/{slug}", "title": k["title"], "code_file": "run.py", "language": "python",
+            "kernel_type": "script", "is_private": "true", "enable_gpu": str(k["gpu"]).lower(),
+            "enable_tpu": "false", "enable_internet": str(k.get("internet", True)).lower(), "dataset_sources": k["datasets"],
+            "competition_sources": [COMP], "kernel_sources": k["kernels"], "model_sources": [],
+        }
+        (d / "kernel-metadata.json").write_text(json.dumps(meta, indent=2))
+        print("wrote", d)
+
+
+def kaggle(*args) -> int:
+    print("$ kaggle", " ".join(args), flush=True)
+    return subprocess.run(["kaggle", *args]).returncode
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "write"
+    slugs = sys.argv[2:] or list(kernels())
+    if cmd == "write":
+        write()
+    elif cmd == "push":
+        write()
+        for s in slugs:
+            extra = ["--accelerator", "NvidiaTeslaT4"] if kernels()[s]["gpu"] else []
+            kaggle("kernels", "push", "-p", str(HERE / "kernels" / s), *extra)
+    elif cmd == "status":
+        for s in slugs:
+            kaggle("kernels", "status", f"{USER}/{s}")
+    elif cmd == "output":
+        for s in slugs:
+            out = HERE.parent / "outputs" / s
+            out.mkdir(parents=True, exist_ok=True)
+            kaggle("kernels", "output", f"{USER}/{s}", "-p", str(out))
+    else:
+        raise SystemExit(f"unknown command {cmd}")
+
+
+if __name__ == "__main__":
+    main()

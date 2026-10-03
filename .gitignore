@@ -1,0 +1,62 @@
+# --- Code only: never commit data, weights, embeddings or generated artefacts ---
+data/
+outputs/
+runs/
+weights/
+checkpoints/
+wandb/
+third_party/
+kaggle/kernels/**/output/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.bin
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.parquet
+*.zip
+*.tar
+*.tar.gz
+*.dat
+*.hea
+*.mat
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.pkl
+*.joblib
+*.faiss
+*.index
+
+# allow small images used in docs
+!docs/img/*.png
+
+# secrets
+.kaggle/
+kaggle.json
+access_token
+.env
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+.mypy_cache/
+.ruff_cache/
+
+# os / editors
+.DS_Store
+.vscode/
+.idea/
+artifacts/

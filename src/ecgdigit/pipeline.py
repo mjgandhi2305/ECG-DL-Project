@@ -1,0 +1,99 @@
+"""End-to-end digitiser: image -> rectified page -> 2-channel segmentation ->
+layout -> Viterbi extraction -> per-lead quality.
+
+Two rectification modes:
+  template  register against the ecg-image-kit page template (competition layout)
+  generic   page corners + deskew + grid scale (any printed 3x4 page)
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .digitise import digitise_probs
+from .extract import LeadTrace
+from .layout.fixed import build_geom, estimate_layout
+from .quality import LeadQuality, assess_lead
+from .rectify import rectify
+from .rectify import grid_response
+from .registration import refine_with_template_grid, register_sift, sift_features, warp_to_ref
+from .render import PageGeom
+
+CANONICAL_PX_PER_MM = 200 / 25.4
+
+
+@dataclass
+class Canonical:
+    """Canonical page frame: the template image and the fitted layout constants."""
+
+    template: np.ndarray  # BGR, 1700x2200
+    x0: float
+    px_per_mm: float
+    baselines: list[float]
+
+    @classmethod
+    def load(cls, folder: str | Path) -> "Canonical":
+        folder = Path(folder)
+        lay = json.loads((folder / "canonical_layout.json").read_text())
+        return cls(cv2.imread(str(folder / "template.png")), lay["x0"], lay["px_per_mm"], lay["baselines"])
+
+    def geom(self) -> PageGeom:
+        h, w = self.template.shape[:2]
+        return build_geom(self.x0, self.px_per_mm, self.baselines, w, h)
+
+
+@dataclass
+class Result:
+    signals: dict[str, np.ndarray]  # lead -> mV over its visible window (II: 10 s)
+    fs: int
+    traces: dict[str, LeadTrace]
+    quality: dict[str, LeadQuality]
+    rectified: np.ndarray  # canonical-frame BGR image
+    probs: np.ndarray  # (2, H, W)
+    geom: PageGeom
+    mode: str
+
+
+class Digitiser:
+    def __init__(self, predict_fn, canonical: Canonical):
+        """predict_fn(rgb_page) -> (2, H, W) probabilities (torch or ONNX backend)."""
+        self.predict = predict_fn
+        self.canon = canonical
+        self._tfeats = sift_features(canonical.template)
+        self._tgrid = grid_response(canonical.template)
+
+    def rectify_template(self, img: np.ndarray) -> np.ndarray | None:
+        reg = register_sift(self.canon.template, img, ref_feats=self._tfeats, tps_smoothing=1e3)
+        if reg is None or reg.n_inliers < 40:
+            return None
+        reg = refine_with_template_grid(reg, img, self._tgrid)
+        return warp_to_ref(img, reg, self.canon.template.shape[:2])
+
+    def rectify_generic(self, img: np.ndarray) -> np.ndarray:
+        r = rectify(img)
+        s = CANONICAL_PX_PER_MM / r.px_per_mm
+        return cv2.resize(r.image, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+
+    def __call__(self, img_bgr: np.ndarray, fs: int = 500, mode: str = "template",
+                 adapt_layout: bool = False) -> Result:
+        page = self.rectify_template(img_bgr) if mode == "template" else None
+        used = "template" if page is not None else "generic"
+        if page is None:
+            page = self.rectify_generic(img_bgr)
+        probs = self.predict(cv2.cvtColor(page, cv2.COLOR_BGR2RGB))
+        if used == "template" and not adapt_layout:
+            geom = self.canon.geom()
+        else:
+            try:
+                geom = estimate_layout(probs[0], CANONICAL_PX_PER_MM)
+            except ValueError:
+                geom = self.canon.geom()
+        traces = digitise_probs(probs[0], geom, fs)
+        traces.pop("II_short", None)
+        quality = {l: assess_lead(tr) for l, tr in traces.items()}
+        return Result({l: tr.signal_mv for l, tr in traces.items()}, fs, traces, quality, page, probs, geom, used)

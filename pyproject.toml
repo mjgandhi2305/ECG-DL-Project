@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ecgdigit"
+version = "0.1.0"
+description = "ECG photo -> 12-lead digital signal, per-lead quality flags and automated alerts"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "opencv-python-headless>=4.9",
+    "scikit-image",
+    "matplotlib",
+    "pyyaml",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch>=2.4",
+    "torchvision",
+    "segmentation-models-pytorch>=0.3.4",
+    "transformers>=4.44",
+    "ultralytics",
+    "albumentations",
+    "scikit-learn",
+    "wfdb",
+    "onnx",
+    "onnxscript",
+    "kornia",
+]
+app = ["gradio>=4.40", "onnxruntime"]
+dev = ["pytest", "kaggle"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,22 @@
+{
+  "id": "mitengandhi/ecg-train-classifier",
+  "title": "ecg-train-classifier",
+  "code_file": "run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "mitengandhi/ecgdigit-code",
+    "garethwmch/ptb-xl-1-0-3"
+  ],
+  "competition_sources": [
+    "physionet-ecg-image-digitization"
+  ],
+  "kernel_sources": [
+    "mitengandhi/ecg-match-ptbxl"
+  ],
+  "model_sources": []
+}
