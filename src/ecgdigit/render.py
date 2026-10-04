@@ -107,6 +107,30 @@ def render_stroke_target(
     return out
 
 
+def lead_column_curve(signals: np.ndarray, fs: int, g: LeadGeom, px_per_mm: float, W: int):
+    """(columns, y at each column centre) of one lead's true curve, or (empty, empty)."""
+    xa, xb = max(0, int(np.ceil(g.x0 - 0.5))), min(W, int(np.floor(g.x1 - 0.5)) + 1)
+    ti, v = _lead_samples(signals, fs, g)
+    if xb <= xa or ti.size == 0:
+        return np.zeros(0, int), np.zeros(0, np.float32)
+    xs = np.arange(xa, xb)
+    t = g.t0 + (xs + 0.5 - g.x0) / (PAPER_SPEED_MM_PER_S * px_per_mm)
+    return xs, (g.baseline_y - np.interp(t, ti, v) * GAIN_MM_PER_MV * px_per_mm).astype(np.float32)
+
+
+def paint_curve(out: np.ndarray, xs: np.ndarray, yc: np.ndarray, sigma_px: float = 1.0) -> None:
+    """Max-paint a column-wise Gaussian (one per column, centred on yc) into out."""
+    if xs.size == 0:
+        return
+    H = out.shape[0]
+    rad = int(np.ceil(3 * sigma_px))
+    rows = np.round(yc)[None, :].astype(int) + np.arange(-rad, rad + 1)[:, None]
+    val = np.exp(-0.5 * ((rows - yc[None, :]) / sigma_px) ** 2)
+    ok = (rows >= 0) & (rows < H)
+    cols = np.broadcast_to(xs[None, :], rows.shape)
+    np.maximum.at(out, (rows[ok], cols[ok]), val[ok].astype(np.float32))
+
+
 def render_column_target(
     signals: np.ndarray, fs: int, geom: PageGeom, sigma_px: float = 1.0, shape: tuple[int, int] | None = None
 ) -> np.ndarray:
@@ -118,24 +142,9 @@ def render_column_target(
     """
     H, W = shape if shape is not None else (geom.height, geom.width)
     out = np.zeros((H, W), np.float32)
-    px_per_s = PAPER_SPEED_MM_PER_S * geom.px_per_mm
-    px_per_mv = GAIN_MM_PER_MV * geom.px_per_mm
-    rad = int(np.ceil(3 * sigma_px))
     for g in geom.leads:
-        xa, xb = max(0, int(np.ceil(g.x0 - 0.5))), min(W, int(np.floor(g.x1 - 0.5)) + 1)
-        if xb <= xa:
-            continue
-        xs = np.arange(xa, xb)
-        t = g.t0 + (xs + 0.5 - g.x0) / px_per_s
-        ti, v = _lead_samples(signals, fs, g)
-        if ti.size == 0:
-            continue
-        yc = g.baseline_y - np.interp(t, ti, v) * px_per_mv
-        rows = np.round(yc)[None, :].astype(int) + np.arange(-rad, rad + 1)[:, None]
-        val = np.exp(-0.5 * ((rows - yc[None, :]) / sigma_px) ** 2)
-        ok = (rows >= 0) & (rows < H)
-        cols = np.broadcast_to(xs[None, :], rows.shape)
-        np.maximum.at(out, (rows[ok], cols[ok]), val[ok].astype(np.float32))
+        xs, yc = lead_column_curve(signals, fs, g, geom.px_per_mm, W)
+        paint_curve(out, xs, yc, sigma_px)
     return out
 
 

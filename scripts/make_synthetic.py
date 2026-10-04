@@ -43,8 +43,8 @@ YOLO_CLASSES = {"lead": 0, "pulse": 1, "name": 2}
 _KIT = None  # per-worker: (generator dir, run_single_file, get_parser)
 
 
-def sample_options(rng: random.Random) -> dict:
-    name, cols, full, _ = rng.choices(LAYOUTS, weights=[l[3] for l in LAYOUTS])[0]
+def sample_options(rng: random.Random, weights=None) -> dict:
+    name, cols, full, _ = rng.choices(LAYOUTS, weights=weights or [l[3] for l in LAYOUTS])[0]
     return dict(layout=name, columns=cols, full_mode=full, wrinkles=rng.random() < 0.5, augment=rng.random() < 0.6,
                 hw_text=rng.random() < 0.25, bw=rng.random() < 0.2, print_header=rng.random() < 0.5,
                 pulse=rng.random() < 0.9, seed=rng.randrange(1 << 30))
@@ -79,11 +79,15 @@ def _yolo_line(cls: int, quad: np.ndarray, W: int, H: int) -> str | None:
 
 def render_targets(leads: list[dict], H: int, W: int, stroke_px: int = 3, sigma: float = 1.0):
     """Curve (column-wise Gaussian at the plotted value) and stroke targets from the kit's
-    per-sample plotted pixel coordinates."""
+    per-sample plotted pixel coordinates. Also returns, per lead (same order as ),
+    (first column, plotted y at every column centre): the lead's own curve, used by the
+    lead-conditioned model to separate overlapping traces."""
+    per_lead = []
     curve = np.zeros((H, W), np.float32)
     stroke = np.zeros((H, W), np.uint8)
     rad = int(np.ceil(3 * sigma))
     for l in leads:
+        per_lead.append((0, np.zeros(0, np.float32)))
         pp = np.asarray(l.get("plotted_pixels", []), float)
         if len(pp) < 2:
             continue
@@ -100,15 +104,16 @@ def render_targets(leads: list[dict], H: int, W: int, stroke_px: int = 3, sigma:
         if cols.size == 0:
             continue
         yc = np.interp(cols + 0.5, xs, ys)
+        per_lead[-1] = (int(cols[0]), yc.astype(np.float32))
         rows = np.round(yc)[None, :].astype(int) + np.arange(-rad, rad + 1)[:, None]
         val = np.exp(-0.5 * ((rows - yc[None, :]) / sigma) ** 2).astype(np.float32)
         m = (rows >= 0) & (rows < H)
         np.maximum.at(curve, (rows[m], np.broadcast_to(cols[None, :], rows.shape)[m]), val[m])
-    return curve, stroke
+    return curve, stroke, per_lead
 
 
 def generate_one(job) -> dict:
-    ecg_id, rec_path, out, opts = job
+    ecg_id, rec_path, out, opts, per_lead_out = job
     gen, run_single_file, get_parser = _KIT
     name = f"syn_{ecg_id:05d}_{opts['seed'] % 100000:05d}"
     row = {"name": name, "ecg_id": ecg_id, **{k: v for k, v in opts.items() if k != "seed"}, "ok": False}
@@ -151,7 +156,11 @@ def generate_one(job) -> dict:
                             yolo.append(line)
                         lm[short] = np.round(q, 1).tolist()
                 leads_meta.append(lm)
-            curve, stroke = render_targets(meta["leads"], H, W)
+            curve, stroke, per_lead = render_targets(meta["leads"], H, W)
+            if per_lead_out:
+                np.savez_compressed(out / "leads" / f"{name}.npz", x0=np.array([p[0] for p in per_lead]),
+                                    lengths=np.array([p[1].size for p in per_lead]),
+                                    y=np.concatenate([p[1] for p in per_lead]).astype(np.float32))
 
             cv2.imwrite(str(out / "images" / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
             (out / "yolo" / f"{name}.txt").write_text("\n".join(yolo) + "\n")
@@ -177,18 +186,21 @@ def main():
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--layout-weights", default="", help="comma weights for 3x4+II,3x4+3R,6x2+II,12x1")
+    ap.add_argument("--per-lead", action="store_true", help="also store each lead's own curve (leads/*.npz)")
     a = ap.parse_args()
 
     out = Path(a.out).resolve()
-    for d in ("images", "yolo", "labels", "meta"):
+    for d in ("images", "yolo", "labels", "meta") + (("leads",) if a.per_lead else ()):
         (out / d).mkdir(parents=True, exist_ok=True)
     db = pd.read_csv(Path(a.ptbxl) / "ptbxl_database.csv", index_col="ecg_id")
     pool_ids = db.index[db.strat_fold <= 8].tolist()
     rng = random.Random(a.seed)
     ids = [rng.choice(pool_ids) for _ in range(a.n)]  # with replacement if n > pool
-    opts = [sample_options(rng) for _ in range(a.n)]
+    weights = [float(w) for w in a.layout_weights.split(",")] if a.layout_weights else None
+    opts = [sample_options(rng, weights) for _ in range(a.n)]
     i, n = map(int, a.shard.split("/"))
-    jobs = [(int(e), str((Path(a.ptbxl) / db.loc[e, "filename_hr"]).resolve()), out, o)
+    jobs = [(int(e), str((Path(a.ptbxl) / db.loc[e, "filename_hr"]).resolve()), out, o, a.per_lead)
             for k, (e, o) in enumerate(zip(ids, opts)) if k % n == i]
     print(f"{len(jobs)} images -> {out}", flush=True)
 

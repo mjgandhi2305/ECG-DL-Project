@@ -4,6 +4,7 @@
     python kaggle/kernels.py push ecg-match-ptbxl  # upload + run one kernel
     python kaggle/kernels.py status                # run status of every kernel
     python kaggle/kernels.py output ecg-train-unet # download a kernel's output to outputs/<slug>/
+    ECG_KAGGLE_ACCOUNT=second python kaggle/kernels.py push ecg-synth-lead-0   # second account (see accounts.py)
 
 Every kernel attaches the code dataset (kaggle/push_code.py) and imports from it.
 """
@@ -15,13 +16,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-USER = "mitengandhi"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from accounts import ACCOUNT, USER, kaggle_env  # noqa: E402
+
 COMP = "physionet-ecg-image-digitization"
 CODE_DS = f"{USER}/ecgdigit-code"
 MODELS_DS = f"{USER}/ecgdigit-models"  # TorchScript weights + canonical template (kaggle/push_models.py)
 PTBXL_DS = "garethwmch/ptb-xl-1-0-3"  # PTB-XL 1.0.3; checksums verified against PhysioNet's SHA256SUMS
 N_LABEL_SHARDS = 4
 HERE = Path(__file__).resolve().parent
+KDIR = HERE / ("kernels" if ACCOUNT == "main" else f"kernels_{ACCOUNT}")
 
 BOOT = '''import glob, os, subprocess, sys
 from pathlib import Path
@@ -115,6 +119,23 @@ for split in ("val", "test"):
 roots = " ".join(str(r) for r in K.synthetic_roots())
 sh(f"python {code}/scripts/train_layout.py --synth {roots} --out /kaggle/working/layout --epochs 60 --batch 8 --imgsz 1280")
 ''')
+    # --- second account: per-lead synthetic batch (12x1-heavy) + LeadNet (no competition data needed)
+    for i in range(4):
+        ks[f"ecg-synth-lead-{i}"] = dict(
+            title=f"ecg-synth-lead-{i}", gpu=False, datasets=[CODE_DS, PTBXL_DS], kernels=[], accounts={"second"},
+            competition=False,
+            body=synth_setup + f'''sh(f"/tmp/kitenv/bin/python {{code}}/scripts/make_synthetic.py --ptbxl {{K.ptbxl_root()}} "
+   f"--kit /tmp/ecg-image-kit --out /kaggle/working/synthetic --n 4000 --shard {i}/4 --workers 4 "
+   f"--per-lead --layout-weights 0.2,0.2,0.2,0.4 --seed 7")
+''')
+    ks["ecg-train-leadnet"] = dict(
+        title="ecg-train-leadnet", gpu=True, datasets=[CODE_DS], kernels=[f"{USER}/ecg-synth-lead-{i}" for i in range(4)],
+        accounts={"second"}, competition=False,
+        body='''sh("pip install -q segmentation-models-pytorch==0.5.0 albumentations==2.0.8")
+roots = " ".join(str(r) for r in K.synthetic_roots())
+sh(f"python -m ecgdigit.segment.train_leadnet --synth {roots} --out /kaggle/working/leadnet --epochs 25 "
+   f"--samples-per-epoch 6000 --batch 12")
+''')
     # Offline code-competition submission: no internet, only torch/cv2/numpy/scipy/pandas needed.
     ks["ecg-submit"] = dict(
         title="ecg-submit", gpu=True, internet=False, datasets=[CODE_DS, MODELS_DS], kernels=[],
@@ -125,16 +146,22 @@ sh(f"python {code}/scripts/predict_submission.py --data-root {K.competition_test
     return ks
 
 
+def mine() -> dict[str, dict]:
+    """Kernels that run on the selected account (default: main only)."""
+    return {s: k for s, k in kernels().items() if ACCOUNT in k.get("accounts", {"main"})}
+
+
 def write():
-    for slug, k in kernels().items():
-        d = HERE / "kernels" / slug
+    for slug, k in mine().items():
+        d = KDIR / slug
         d.mkdir(parents=True, exist_ok=True)
         (d / "run.py").write_text(BOOT + k["body"])
         meta = {
             "id": f"{USER}/{slug}", "title": k["title"], "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": "true", "enable_gpu": str(k["gpu"]).lower(),
             "enable_tpu": "false", "enable_internet": str(k.get("internet", True)).lower(), "dataset_sources": k["datasets"],
-            "competition_sources": [COMP], "kernel_sources": k["kernels"], "model_sources": [],
+            "competition_sources": [COMP] if k.get("competition", True) else [], "kernel_sources": k["kernels"],
+            "model_sources": [],
         }
         (d / "kernel-metadata.json").write_text(json.dumps(meta, indent=2))
         print("wrote", d)
@@ -142,19 +169,19 @@ def write():
 
 def kaggle(*args) -> int:
     print("$ kaggle", " ".join(args), flush=True)
-    return subprocess.run(["kaggle", *args]).returncode
+    return subprocess.run(["kaggle", *args], env=kaggle_env()).returncode
 
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "write"
-    slugs = sys.argv[2:] or list(kernels())
+    slugs = sys.argv[2:] or list(mine())
     if cmd == "write":
         write()
     elif cmd == "push":
         write()
         for s in slugs:
-            extra = ["--accelerator", "NvidiaTeslaT4"] if kernels()[s]["gpu"] else []
-            kaggle("kernels", "push", "-p", str(HERE / "kernels" / s), *extra)
+            extra = ["--accelerator", "NvidiaTeslaT4"] if mine()[s]["gpu"] else []
+            kaggle("kernels", "push", "-p", str(KDIR / s), *extra)
     elif cmd == "status":
         for s in slugs:
             kaggle("kernels", "status", f"{USER}/{s}")
