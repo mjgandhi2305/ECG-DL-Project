@@ -64,6 +64,14 @@ sh(f"python {code}/scripts/match_ptbxl.py --comp-root {K.competition_root()} --p
             body=f'''sh(f"python {{code}}/scripts/make_labels.py --data-root {{K.competition_root()}} "
    f"--out /kaggle/working/labels --workers 4 --shard {i}/{N_LABEL_SHARDS}")
 ''')
+    # Re-run the 40 records whose clean-render geometry fit locked onto the header text
+    # (fixed by initialising from the known baselines); merge_label_dirs lets it override.
+    fix_ids = (HERE / "fix_ids.txt").read_text().strip()
+    ks["ecg-make-labels-fix"] = dict(
+        title="ecg-make-labels-fix", gpu=False, datasets=[CODE_DS], kernels=[],
+        body=f'''sh(f"python {{code}}/scripts/make_labels.py --data-root {{K.competition_root()}} "
+   f"--out /kaggle/working/labels --workers 4 --ids {fix_ids}")
+''')
     label_kernels = [f"{USER}/ecg-make-labels-{i}" for i in range(N_LABEL_SHARDS)] + [f"{USER}/ecg-match-ptbxl"]
     for cfg in ("unet", "segformer"):
         ks[f"ecg-train-{cfg}"] = dict(

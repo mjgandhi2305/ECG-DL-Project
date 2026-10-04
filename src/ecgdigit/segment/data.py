@@ -92,11 +92,18 @@ class SegDataset(Dataset):
         return to_tensor(img), target, f"{rec_id}-{t}"
 
 
-def load_items(root: str | Path, ids: list[int], qc_only: bool = True) -> list[tuple[int, str]]:
-    """(id, type) pairs that exist on disk and passed registration QC."""
+def load_items(root: str | Path, ids: list[int], qc_only: bool = True,
+               min_row_score: float = 0.4) -> list[tuple[int, str]]:
+    """(id, type) pairs that passed registration QC and whose clean-render geometry fit
+    is trustworthy (every row's label curve lands on ink; a failed fit scores ~0.05,
+    a good one ~0.65)."""
+    import json
+
     root = Path(root)
     qc = pd.read_csv(root / "qc.csv", dtype={"type": str})
     if qc_only:
         qc = qc[qc.passed.astype(bool)]
-    qc = qc[qc.id.isin(set(ids))]
+    geo = pd.read_csv(root / "geometry.csv")
+    good = set(geo.loc[geo.row_scores.apply(lambda r: min(json.loads(r)) >= min_row_score), "id"])
+    qc = qc[qc.id.isin(set(ids) & good)]
     return [(int(r.id), r.type.zfill(4)) for r in qc.itertuples()]

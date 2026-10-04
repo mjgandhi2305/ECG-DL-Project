@@ -35,7 +35,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ecgdigit.data.kaggle_ecg import DEGRADED_TYPES, KaggleECG  # noqa: E402
+from ecgdigit.data.kaggle_ecg import CLEAN_BASELINES, DEGRADED_TYPES, KaggleECG  # noqa: E402
 from ecgdigit.labels import fit_clean_geometry, make_targets  # noqa: E402
 from ecgdigit.registration import (  # noqa: E402
     alignment_offsets,
@@ -62,7 +62,7 @@ def process_record(args) -> tuple[dict, list[dict]]:
     ds = KaggleECG(data_root)
     rec = ds.record(rec_id)
     ref = rec.image("0001")
-    fit = fit_clean_geometry(ref, rec.signals, rec.fs)
+    fit = fit_clean_geometry(ref, rec.signals, rec.fs, init_baselines=CLEAN_BASELINES)
     g = fit.geom
     curve, stroke = make_targets(rec.signals, rec.fs, g)
     cv2.imwrite(str(out / "labels" / f"{rec_id}_curve.png"), np.round(curve * 255).astype(np.uint8))
@@ -116,12 +116,15 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--shard", default="0/1", help="i/n: process every n-th record starting at i")
     ap.add_argument("--only-local", action="store_true", help="only records present on disk")
+    ap.add_argument("--ids", default="", help="comma-separated record ids to (re)process")
     a = ap.parse_args()
 
     out = Path(a.out)
     (out / "images").mkdir(parents=True, exist_ok=True)
     (out / "labels").mkdir(parents=True, exist_ok=True)
     ids = KaggleECG(a.data_root).ids(only_local=a.only_local)
+    if a.ids:
+        ids = [int(x) for x in a.ids.split(",")]
     i, n = map(int, a.shard.split("/"))
     ids = ids[i::n]
     if a.limit:

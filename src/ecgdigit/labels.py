@@ -55,12 +55,19 @@ class CleanFit:
     row_scores: list[float]  # mean trace darkness under the fitted curve, per row (1 = perfect)
 
 
-def fit_clean_geometry(img: np.ndarray, signals: np.ndarray, fs: int, ppmm0: float = CLEAN_PX_PER_MM) -> CleanFit:
+def fit_clean_geometry(img: np.ndarray, signals: np.ndarray, fs: int, ppmm0: float = CLEAN_PX_PER_MM,
+                       init_baselines=None) -> CleanFit:
+    """init_baselines: starting row baselines (searched +/-25 px). Pass the known layout
+    when it is fixed: guessing them from the 4 darkest rows can pick the header text line
+    instead of a low-amplitude trace row (that happened on 40 of 977 competition records)."""
     H, W = img.shape[:2]
     D = trace_darkness(img)
-    prof = gaussian_filter1d(D.sum(1), 4)
-    peaks, props = find_peaks(prof, distance=int(15 * ppmm0), height=0)
-    init = np.sort(peaks[np.argsort(props["peak_heights"])[-4:]]).astype(float)
+    if init_baselines is not None:
+        init = np.asarray(init_baselines, float)
+    else:
+        prof = gaussian_filter1d(D.sum(1), 4)
+        peaks, props = find_peaks(prof, distance=int(15 * ppmm0), height=0)
+        init = np.sort(peaks[np.argsort(props["peak_heights"])[-4:]]).astype(float)
 
     rows_t = [[(l, 2.5 * c, 2.5 * (c + 1)) for c, l in enumerate(row)] for row in LAYOUT_3x4_R1]
     rows_t.append([(RHYTHM_LEAD, 0.0, 10.0)])

@@ -56,7 +56,9 @@ def find_file(name: str) -> Path:
 
 def merge_label_dirs(out: str | Path) -> Path:
     """Merge make_labels shard outputs (each with images/, labels/, qc.csv, geometry.csv)
-    into one directory of symlinks + concatenated CSVs."""
+    into one directory of symlinks + concatenated CSVs. Shards are applied in sorted
+    path order and later ones win, so a re-run like ecg-make-labels-fix overrides
+    ecg-make-labels-0..3 for the records it contains."""
     out = Path(out)
     (out / "images").mkdir(parents=True, exist_ok=True)
     (out / "labels").mkdir(parents=True, exist_ok=True)
@@ -68,11 +70,12 @@ def merge_label_dirs(out: str | Path) -> Path:
         for sub in ("images", "labels"):
             for f in os.scandir(s / sub):
                 dst = out / sub / f.name
-                if not dst.exists():
-                    os.symlink(f.path, dst)
+                if dst.is_symlink() or dst.exists():
+                    dst.unlink()
+                os.symlink(f.path, dst)
         qcs.append(pd.read_csv(s / "qc.csv", dtype={"type": str}))
         geoms.append(pd.read_csv(s / "geometry.csv"))
-    pd.concat(qcs).to_csv(out / "qc.csv", index=False)
-    pd.concat(geoms).drop_duplicates("id").to_csv(out / "geometry.csv", index=False)
+    pd.concat(qcs).drop_duplicates(["id", "type"], keep="last").to_csv(out / "qc.csv", index=False)
+    pd.concat(geoms).drop_duplicates("id", keep="last").to_csv(out / "geometry.csv", index=False)
     print(f"merged {len(shards)} label shards -> {out}")
     return out

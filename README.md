@@ -24,9 +24,10 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | Registration clean → degraded (SIFT + homography + TPS + label-driven refinement, QC) | ✅ done (LoFTR fallback written, untested) |
 | 1 | Viterbi signal extraction + calibration | ✅ done |
 | 1 | Fixed 3x4 + rhythm layout estimation | ✅ done |
-| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ✅ code done, full training on Kaggle next |
+| 1 | Training data: 977 records × 9 image types in the canonical frame | ✅ generated on Kaggle (4 CPU shards); QC pass 83–96 % per type |
+| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ⏳ training on Kaggle T4s |
 | 1 | Training loop with metric-based validation | ✅ verified locally (15.2 dB on an unseen record after 3 min) |
-| 1 | Competition record → PTB-XL id matching, train/val/test split | ✅ method verified on 544 records; full run on Kaggle |
+| 1 | Competition record → PTB-XL id matching, train/val/test split | ✅ all 977 matched (corr ≥ 0.978): 779 / 88 / 110 |
 | 1 | Test-time rectification: template mode (SIFT + grid refinement) | ✅ done; generic mode written, untested on photos |
 | 1 | End-to-end digitiser (`pipeline.py`) + per-lead quality v1 | ✅ runs; quality flags not calibrated yet |
 | 1 | Kaggle kernels: matching, labels (4 shards), training, offline submission | ✅ written; matching + labels running |
@@ -34,7 +35,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 2 | YOLO lead/calibration-pulse detector (ecg-image-kit synthetic boxes) | ⬜ |
 | 2 | ecg-image-kit synthetic pretraining data from PTB-XL | ⬜ |
 | 3 | Per-lead uncertainty (ensemble disagreement / predicted SNR) | ⬜ |
-| 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ code done + debug run; full training on Kaggle next |
+| 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ⬜ |
 | 4 | Gradio app (ONNX Runtime): overlay, 12-lead plot, quality table, alerts, CSV/WFDB export | ✅ runs end to end with placeholder models |
 
@@ -206,6 +207,30 @@ period. Snapping each lead's time extent to the predicted curve did not help (�
 
 `artifacts/app/` holds `model.onnx` (segmentation), `canonical/` (template + layout), `classifier.onnx`
 and `classifier.json` (classes, thresholds). All are produced by the training and export scripts, and none are committed.
+
+**Label generation at scale (Kaggle, 4 CPU shards, ~45 s per record).** QC pass rate by image type,
+from shards 0–1 (489 records):
+
+| Type | 0003 | 0004 | 0005 | 0006 | 0009 | 0010 | 0011 | 0012 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| pass | 95.7 % | 95.7 % | 84.3 % | 95.5 % | 83.4 % | 82.6 % | 94.9 % | 94.7 % |
+
+Phone photos (0005, 0009, 0010) fail QC most often. On 937 records the clean-render geometry fit is
+identical (row baselines std 0 px, x0 117.5–117.75 px, 7.874 px/mm). On the other **40 records (4 %)**
+it initially failed: the 4 darkest rows were used to initialise the search, and that picked the header
+text line instead of a low-amplitude trace row. Fixed by initialising from the known baselines. Training
+also drops any record whose worst row score is < 0.4 (good fits score ≈ 0.65, failed ones ≈ 0.05),
+and a fix kernel regenerates those 40 records.
+
+**Classifier on layout-masked input (PTB-XL fold 10, test):**
+
+| | NORM | MI | STTC | CD | HYP | AFib | macro |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| AUROC | 0.944 | 0.922 | 0.929 | 0.908 | 0.898 | 0.979 | **0.930** |
+| F1 (val-tuned threshold) | 0.853 | 0.727 | 0.748 | 0.744 | 0.578 | 0.875 | |
+
+That is on par with the published PTB-XL superclass benchmark on full 10 s 12-lead signals
+(~0.93 macro AUROC). Seeing only what a 3x4 + rhythm printout shows costs very little.
 
 ---
 
