@@ -62,7 +62,7 @@ class Result:
 
 class Digitiser:
     def __init__(self, predict_fn, canonical: Canonical, quality_cfg: dict | None = None, layout_detector=None,
-                 ensemble_signal: str = "first"):
+                 ensemble_signal: str = "first", lead_model=None, device: str = "cpu"):
         """predict_fn(rgb_page) -> (2, H, W) probabilities (torch or ONNX backend), or a list
         of such functions: an ensemble. The signal comes from the averaged probabilities;
         per-member signals give each lead's disagreement-based predicted SNR (quality flag).
@@ -75,6 +75,11 @@ class Digitiser:
         On held-out data averaging U-Net with SegFormer did not help (18.1 vs 18.3 dB), so
         "first" is the default."""
         self.ensemble_signal = ensemble_signal
+        # LeadNet (segment/leadnet.py): per-lead extraction for generic mode with detected boxes.
+        # Far better than the shared curve map on overlapping layouts (12x1: median lead SNR
+        # 14.8 -> 26.8 dB on held-out synthetic pages); template mode keeps the page model,
+        # which is better on the competition pages (18.4 vs 16.8 dB).
+        self.lead_model, self.device = lead_model, device
         self.detector = layout_detector
         self.predicts = list(predict_fn) if isinstance(predict_fn, (list, tuple)) else [predict_fn]
         self.quality_cfg = quality_cfg or {}
@@ -111,12 +116,22 @@ class Digitiser:
             dets = self.detector.leads(page)
             geom = geom_from_boxes([(d.name, d.box) for d in dets], CANONICAL_PX_PER_MM, *page.shape[:2])
             gain = pulse_gain_correction([d.pulse_box for d in dets if d.pulse_box is not None], CANONICAL_PX_PER_MM)
+            det_box = {}
+            for g in geom.leads:  # geom_from_boxes keeps reading order; match boxes by x/y overlap
+                det_box[g.lead] = min((d.box for d in dets), key=lambda b: abs(b[0] - g.x0) + abs(b[2] - g.x1)
+                                      + abs(0.5 * (b[1] + b[3]) - 0.5 * (g.y0 + g.y1)))
         else:
             try:
                 geom = estimate_layout(probs[0], CANONICAL_PX_PER_MM)
             except ValueError:
                 geom = self.canon.geom()
-        traces = digitise_probs(probs[0], geom, fs)
+        if used == "generic" and self.detector is not None and self.lead_model is not None:
+            from .segment.leadnet import extract_with_leadnet
+
+            traces = {g.lead: extract_with_leadnet(self.lead_model, rgb, g, geom.px_per_mm, fs, device=self.device,
+                                                   box=det_box[g.lead]) for g in geom.leads}
+        else:
+            traces = digitise_probs(probs[0], geom, fs)
         traces = {l: tr for l, tr in traces.items() if not l.endswith("_short")}
         if gain != 1.0:
             for tr in traces.values():

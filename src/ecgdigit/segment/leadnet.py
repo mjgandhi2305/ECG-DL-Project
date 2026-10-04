@@ -177,3 +177,21 @@ def predict_lead(model, page_rgb: np.ndarray, box: np.ndarray, device: str = "cp
         acc[:, s:s + CROP_W] += pi * ramp
         wsum[:, s:s + CROP_W] += ramp
     return acc / np.maximum(wsum, 1e-6), top, left
+
+
+def extract_with_leadnet(model, page_rgb: np.ndarray, g, px_per_mm: float, fs: int, device: str = "cpu",
+                         band_half: float = 120.0, amp: bool = False, box: np.ndarray | None = None, **kw):
+    """Digitise one lead with LeadNet. The mask box is either a detected trace box
+    (`box`, the 'tight' training style) or the lead's time extent x a band of +/-
+    band_half px around its baseline (the 'band' style, for fixed-layout geometry).
+    The strip is extracted with the usual Viterbi/calibration (extract.extract_lead)."""
+    from ..extract import extract_lead
+    from ..render import LeadGeom
+
+    if box is None:
+        cy = g.baseline_y if g.baseline_y is not None else 0.5 * (g.y0 + g.y1)
+        box = np.array([g.x0, cy - band_half, g.x1, cy + band_half])
+    prob, top, left = predict_lead(model, page_rgb, box, device=device, amp=amp)
+    g2 = LeadGeom(g.lead, g.t0, g.t1, g.x0 - left, g.x1 - left,
+                  None if g.baseline_y is None else g.baseline_y - top, 0.0, float(prob.shape[0]))
+    return extract_lead(prob, g2, px_per_mm, fs, **kw)

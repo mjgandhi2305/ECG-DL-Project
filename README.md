@@ -32,7 +32,8 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | End-to-end digitiser (`pipeline.py`) + per-lead quality v1 | ✅ runs; quality flags not calibrated yet |
 | 1 | Kaggle kernels: matching, labels (4 shards), training, offline submission | ✅ written; matching + labels running |
 | 1 | TorchScript / ONNX export | ✅ verified (ONNX vs PyTorch max diff 2e-4) |
-| 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ✅ code + smoke test; training on Kaggle after synthesis |
+| 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ⏳ training on Kaggle (2nd account) |
+| 2 | LeadNet: lead-conditioned extraction for overlapping leads | ✅ trained; 12x1 median lead SNR 14.8 → 26.8 dB |
 | 2 | Synthetic pages: patched ecg-image-kit, 4 layouts, 10k images | ⏳ generating on Kaggle (4 CPU shards) |
 | 3 | Per-lead uncertainty (ensemble disagreement / predicted SNR) | ⬜ |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
@@ -221,6 +222,23 @@ baseline drift), so deskewing before extraction is essential. (2) **12x1 fails b
 complexes cross into the neighbouring rows, and a single shared curve channel cannot tell which trace is which.
 Tighter bands and stronger priors do not fix it (best 3.2 dB). A real fix needs lead-conditioned extraction:
 crop each detected lead and predict only that lead's curve (open item).
+
+**LeadNet: lead-conditioned extraction for overlapping leads** (`segment/leadnet.py`). A U-Net (ResNet34)
+with a 4th input channel marking one lead's box, trained to output only that lead's curve on
+448×512 crops. Trained on 3,538 synthetic pages (12x1-heavy) from the second Kaggle account; 25 epochs
+(~1.5 h on a T4). Like-for-like comparison on 24 **held-out** synthetic pages with the true boxes
+(per-lead SNR in pixels against each lead's true curve):
+
+| | median 12x1 | 10th pct 12x1 | median other layouts | 10th pct other |
+| --- | --- | --- | --- | --- |
+| page U-Net (shared curve map) | 14.8 dB | −3.9 dB | 18.1 dB | 6.8 dB |
+| **LeadNet** | **26.8 dB** | **11.3 dB** | **26.1 dB** | **13.8 dB** |
+
+On competition pages (template mode, official metric, 4 local records × 9 types) the page U-Net stays ahead:
+**18.4 vs 16.8 dB**. LeadNet never saw a competition image. So generic mode (any layout, detected boxes) uses
+LeadNet, and template mode / the Kaggle submission keep the page U-Net. A minority of leads still have large
+jumps (>40 px) with both models (LeadNet halves them: 57 vs 111 of 316). These are what the quality flags
+must catch.
 
 ## Downstream classifier
 
