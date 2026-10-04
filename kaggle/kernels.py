@@ -146,6 +146,18 @@ sh(f"python -m ecgdigit.segment.train_leadnet --synth {roots} --out /kaggle/work
 roots = " ".join(str(r) for r in K.synthetic_roots())
 sh(f"python {code}/scripts/train_layout.py --synth {roots} --out /kaggle/working/layout --epochs 60 --batch 8 --imgsz 1280")
 ''')
+    # main account: fine-tune LeadNet on competition pages + oversampled synthetic replay (12x1-heavy)
+    ks["ecg-train-leadnet-ft"] = dict(
+        title="ecg-train-leadnet-ft", gpu=True, datasets=[CODE_DS, f"{USER}/ecgdigit-leadnet-ft"],
+        kernels=label_kernels + [f"{USER}/ecg-make-labels-fix"],
+        body='''sh("pip install -q segmentation-models-pytorch==0.5.0 albumentations==2.0.8")
+comp = K.competition_root()
+labels = K.merge_label_dirs("/tmp/labels")
+syn = " ".join(str(r) for r in K.synthetic_roots())
+sh(f"python -m ecgdigit.segment.train_leadnet --synth {syn} --labels {labels} --data-root {comp} "
+   f"--splits {K.find_file('splits.csv')} --init {K.find_file('leadnet_init.pt')} --synth-repeat 8 "
+   f"--out /kaggle/working/leadnet_ft --epochs 10 --samples-per-epoch 6000 --batch 12 --lr 1e-4")
+''')
     # Offline code-competition submission: no internet, only torch/cv2/numpy/scipy/pandas needed.
     ks["ecg-submit"] = dict(
         title="ecg-submit", gpu=True, internet=False, datasets=[CODE_DS, MODELS_DS], kernels=[],

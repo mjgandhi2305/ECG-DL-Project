@@ -70,6 +70,9 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--val-leads", type=int, default=400)
     ap.add_argument("--val-frac", type=float, default=0.05)
+    ap.add_argument("--init", help="start from these LeadNet weights (fine-tuning)")
+    ap.add_argument("--synth-repeat", type=int, default=1,
+                    help="oversample synthetic pages k times (keeps the overlap skill when fine-tuning on competition)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -92,13 +95,17 @@ def main():
 
     device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     amp = device == "cuda"
-    model = build_leadnet().to(device)
-    dl = DataLoader(LeadCropDataset(syn_tr + comp_tr, samples_per_epoch=a.samples_per_epoch), batch_size=a.batch,
+    model = build_leadnet(pretrained=a.init is None)
+    if a.init:
+        model.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=False)["model"])
+        print(f"initialised from {a.init}", flush=True)
+    model = model.to(device)
+    dl = DataLoader(LeadCropDataset(syn_tr * a.synth_repeat + comp_tr, samples_per_epoch=a.samples_per_epoch), batch_size=a.batch,
                     shuffle=True, num_workers=a.workers, drop_last=True, persistent_workers=a.workers > 0)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     total = a.epochs * len(dl)
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1.0, (s + 1) / 300) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / total))))
+        opt, lambda s: min(1.0, (s + 1) / (50 if a.init else 300)) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / total))))
     scaler = torch.amp.GradScaler("cuda", enabled=amp)
     val_pages = syn_val + comp_val[: max(1, len(comp_val) // 4)]
     best, hist = -1e9, []

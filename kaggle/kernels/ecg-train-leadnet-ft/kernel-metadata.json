@@ -1,0 +1,27 @@
+{
+  "id": "mitengandhi/ecg-train-leadnet-ft",
+  "title": "ecg-train-leadnet-ft",
+  "code_file": "run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "mitengandhi/ecgdigit-code",
+    "mitengandhi/ecgdigit-leadnet-ft"
+  ],
+  "competition_sources": [
+    "physionet-ecg-image-digitization"
+  ],
+  "kernel_sources": [
+    "mitengandhi/ecg-make-labels-0",
+    "mitengandhi/ecg-make-labels-1",
+    "mitengandhi/ecg-make-labels-2",
+    "mitengandhi/ecg-make-labels-3",
+    "mitengandhi/ecg-match-ptbxl",
+    "mitengandhi/ecg-make-labels-fix"
+  ],
+  "model_sources": []
+}
