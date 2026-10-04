@@ -25,7 +25,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | Viterbi signal extraction + calibration | ✅ done |
 | 1 | Fixed 3x4 + rhythm layout estimation | ✅ done |
 | 1 | Training data: 977 records × 9 image types in the canonical frame | ✅ generated on Kaggle (4 CPU shards); QC pass 83–96 % per type |
-| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ✅ U-Net trained (val 18.2 dB); ⏳ SegFormer training |
+| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ✅ both trained; U-Net wins (18.2 vs 16.5 dB) |
 | 1 | Training loop with metric-based validation | ✅ verified locally (15.2 dB on an unseen record after 3 min) |
 | 1 | Competition record → PTB-XL id matching, train/val/test split | ✅ all 977 matched (corr ≥ 0.978): 779 / 88 / 110 |
 | 1 | Test-time rectification: template mode (SIFT + grid refinement) | ✅ done; generic mode written, untested on photos |
@@ -391,6 +391,24 @@ extraction only.
 | val SNR (dB) | 24.1 | 18.0 | 16.9 | 16.9 | 15.9 | 15.9 | 15.7 | 14.4 | 14.9 | **18.2** |
 
 It plateaued from about epoch 20 (17.8 → 18.2 dB).
+
+### U-Net vs SegFormer (same data, loss, 30 epochs, validation with training-quality alignment)
+
+| Model | params | min/epoch | best epoch | 0001 | 0003 | 0004 | 0005 | 0006 | 0009 | 0010 | 0011 | 0012 | **all** |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| U-Net (ResNet34, scSE) | 24.6M | 6.0 | 24 | 24.1 | 18.0 | 16.9 | 16.9 | 15.9 | 15.9 | 15.7 | 14.4 | 14.9 | **18.2** |
+| SegFormer (MiT-B2 + full-res head) | 27.4M | 12.6 | 14 | 22.9 | 16.4 | 14.0 | 15.6 | 12.9 | 14.2 | 13.4 | 13.8 | 11.4 | **16.5** |
+
+U-Net is better on every image type (by 0.6–3 dB) and trains twice as fast. Traces are 1–2 px thin: U-Net's
+full-resolution skip connections keep them sharp, while SegFormer predicts at 1/4 resolution and our light
+refinement head only partly recovers the detail. End to end on the 4 local records, averaging both models'
+probabilities gave no gain (ensemble 18.1, U-Net 18.3, SegFormer 17.3 dB). So the **signal comes from U-Net
+alone**, and SegFormer is kept only as an ensemble member whose disagreement with U-Net gives each lead a predicted SNR
+(quality flags).
+
+**Reproducibility.** Template registration used FLANN and MAGSAC with unseeded random sampling, so repeated runs
+differed by up to ±2 dB per image type on 4 records. Seeding OpenCV's RNG makes the pipeline deterministic
+(identical signals on re-runs).
 
 ### End-to-end on held-out records (Kaggle `ecg-eval`)
 

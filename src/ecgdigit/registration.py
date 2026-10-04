@@ -94,6 +94,7 @@ def _fit(src: np.ndarray, dst: np.ndarray, method: str, ransac_px: float, tps_sm
 def register_sift(ref: np.ndarray, tgt: np.ndarray, max_side: int = 2400, ratio: float = 0.75,
                   tps_smoothing: float = 50.0, ref_feats: Features | None = None) -> Registration | None:
     """Pass ref_feats (from sift_features) when registering one reference to many targets."""
+    cv2.setRNGSeed(0)  # FLANN and MAGSAC sample randomly: seed so results are reproducible
     fr = ref_feats or sift_features(ref, max_side)
     ft = sift_features(tgt, max_side)
     if fr.desc is None or ft.desc is None or len(fr.desc) < 2 or len(ft.desc) < 2:

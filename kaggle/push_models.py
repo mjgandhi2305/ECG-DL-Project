@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--canonical", required=True)
     ap.add_argument("--onnx", action="store_true")
+    ap.add_argument("--extra", nargs="*", default=[], help="name=checkpoint pairs exported as <name>_ts.pt (ensemble members)")
     ap.add_argument("-m", "--message", default="update models")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
@@ -38,6 +39,9 @@ def main():
         export_torchscript(model, stage / "model_ts.pt")
         if a.onnx:
             export_onnx(model, stage / "model.onnx")
+        for pair in a.extra:
+            name, ck = pair.split("=", 1)
+            export_torchscript(load_checkpoint(ck), stage / f"{name}_ts.pt")
         shutil.copytree(a.canonical, stage / "canonical")
         (stage / "dataset-metadata.json").write_text(json.dumps(
             {"title": "ecgdigit-models", "id": DATASET_ID, "licenses": [{"name": "CC0-1.0"}]}, indent=2))

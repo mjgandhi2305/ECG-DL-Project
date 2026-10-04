@@ -16,5 +16,6 @@ sh("pip install -q wfdb")
 models = K.find_file("model_ts.pt").parent
 for split in ("val", "test"):
     sh(f"python {code}/scripts/eval_end_to_end.py --data-root {K.competition_root()} --ptbxl {K.ptbxl_root()} "
-       f"--splits {K.find_file('splits.csv')} --seg-model {models}/model_ts.pt --canonical {models}/canonical "
+       f"--splits {K.find_file('splits.csv')} --seg-model {models}/model_ts.pt {models}/segformer_ts.pt "
+       f"--canonical {models}/canonical "
        f"--classifier {K.find_file('best.pt')} --split {split} --out /kaggle/working/eval_{split}")
