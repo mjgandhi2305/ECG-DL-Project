@@ -34,7 +34,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | TorchScript / ONNX export | ✅ verified (ONNX vs PyTorch max diff 2e-4) |
 | 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ⏳ training on Kaggle (2nd account) |
 | 2 | LeadNet: lead-conditioned extraction for overlapping leads | ✅ trained; 12x1 median lead SNR 14.8 → 26.8 dB |
-| 2 | Synthetic pages: patched ecg-image-kit, 4 layouts, 10k images | ⏳ generating on Kaggle (4 CPU shards) |
+| 2 | Synthetic pages: patched ecg-image-kit, 4 layouts | ✅ 4k per-lead pages (2nd account); the 10k main-account run hung and was stopped at Kaggle's 12 h limit |
 | 3 | Per-lead uncertainty: U-Net/SegFormer disagreement + calibrated logistic P(unreliable) | ✅ test AUROC 0.867 for bad leads; per-lead decisions still noisy |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ✅ κ 0.73–0.98, AUROC almost unchanged |
@@ -491,10 +491,16 @@ fold 10 because these 110 records contain few AFib cases.)
 
 ### Competition (late submissions, code competition, offline notebook `ecg-submit`)
 
-| Version | Change | Public / private score |
-| --- | --- | --- |
-| v1 | U-Net + template rectification + Viterbi | pending |
-| v2 | + neighbour-based grid refinement (scan fix) | pending |
+| Version | Change | Public score | Private score |
+| --- | --- | --- | --- |
+| v1 | U-Net + template rectification + Viterbi | 14.28 | 13.95 |
+| v2 | + neighbour-based grid refinement (scan fix) | **15.44** | **15.51** |
+
+The scan fix gave +1.6 dB on the private leaderboard. For scale, a public score of 15.44 would rank about 853 of 1,425
+teams (top 60 %); the public leaderboard median is 16.47 and the top teams reach 22.8–23.5 (the 5th-place solution
+used dense keypoint matching, 2048-px keypoint models and large-backbone ensembles). The hidden test set comes out
+~2 dB harder than our held-out records (17.1–17.5 dB). Likely causes: its mix of image types, and rectification
+failures on unusual photos.
 
 ### Classifier (PTB-XL fold 10, layout-masked input)
 
