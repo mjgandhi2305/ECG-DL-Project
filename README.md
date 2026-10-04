@@ -36,7 +36,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 2 | Synthetic pages: patched ecg-image-kit, 4 layouts, 10k images | ⏳ generating on Kaggle (4 CPU shards) |
 | 3 | Per-lead uncertainty (ensemble disagreement / predicted SNR) | ⬜ |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
-| 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ⬜ |
+| 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ✅ κ 0.73–0.98, AUROC almost unchanged |
 | 4 | Gradio app (ONNX Runtime): overlay, 12-lead plot, quality table, alerts, CSV/WFDB export | ✅ runs end to end with placeholder models |
 
 ---
@@ -392,13 +392,49 @@ extraction only.
 
 It plateaued from about epoch 20 (17.8 → 18.2 dB).
 
-**End-to-end with real test-time rectification** (template SIFT + grid refinement, no labels), one held-out
-fold-10 record, all 9 image types: **17.2 dB** (0001 23.4, 0005 18.0, 0006 19.6, 0012 16.0, 0011 13.8, 0009 12.0,
-0010 8.4, 0004 7.4, 0003 7.1). The full held-out evaluation (88 val + 110 test records) is running on Kaggle.
+### End-to-end on held-out records (Kaggle `ecg-eval`)
+
+Full pipeline on raw images: template rectification (SIFT + grid refinement, no labels) → U-Net →
+Viterbi → competition metric. Competition records in PTB-XL fold 9 (val, 88) and fold 10 (test, 110),
+all 9 image types:
+
+| Split | all | 0001 | 0003 | 0004 | 0005 | 0006 | 0009 | 0010 | 0011 | 0012 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| val | **16.4** | 23.2 | 8.1 | 9.1 | 13.3 | 17.3 | 13.5 | 14.1 | 13.5 | 12.9 |
+| test | **16.6** | 23.4 | 8.1 | 7.9 | 12.7 | 18.0 | 12.7 | 14.5 | 14.0 | 13.9 |
+
+**Scans were losing ~10 dB to rectification.** By page column, scans scored ~16–17 dB in columns 1–3 but
+**1.6 dB in column 4** (V4–V6), and the 10 s rhythm strip lost time near its end (beat error −20 / −44 ms
+after 8.5 s). Cause: grid refinement threw away tiles whose shift differed from the *page-wide median*, which
+is exactly the real local stretch near the right edge of a scan. Fix: compare each tile with its spatial
+neighbours. Effect (4 local records × 9 types): scans 0003/0004 **~8 → 16.7 / 17.2 dB**, overall **18.3 dB**;
+held-out record 19030958-0003: 7.1 → 16.2 dB. A re-run of the full held-out evaluation with the fix is pending.
+
+### Application-level proof: diagnosis from the digitised signal (held-out test records)
+
+The PTB-XL classifier (trained without any competition record) is run on the original signal and on the
+signal digitised from each image:
+
+| | NORM | MI | STTC | CD | HYP | AFib |
+| --- | --- | --- | --- | --- | --- | --- |
+| AUROC, original | 0.950 | 0.909 | 0.949 | 0.867 | 0.923 | 0.904 |
+| AUROC, digitised | 0.938 | 0.899 | 0.940 | 0.873 | 0.883 | 0.908 |
+| κ (alerts agree) | 0.95 | 0.94 | 0.92 | 0.98 | 0.73 | 0.98 |
+
+Diagnostic accuracy is almost unchanged and the alerts agree with κ 0.92–0.98. Hypertrophy (κ 0.73)
+is the most sensitive, since it depends on exact QRS amplitudes. (AFib AUROC here is lower than on all of
+fold 10 because these 110 records contain few AFib cases.)
+
+### Competition (late submissions, code competition, offline notebook `ecg-submit`)
+
+| Version | Change | Public / private score |
+| --- | --- | --- |
+| v1 | U-Net + template rectification + Viterbi | pending |
+| v2 | + neighbour-based grid refinement (scan fix) | pending |
 
 ### Classifier (PTB-XL fold 10, layout-masked input)
 
 Macro AUROC **0.930** (see the classifier section above).
 
-*SegFormer comparison, full end-to-end numbers, diagnosis agreement and the competition score are added as runs
-finish.*
+*SegFormer comparison, the U-Net+SegFormer ensemble, quality-flag calibration, YOLO and LeadNet results are added
+as runs finish.*
