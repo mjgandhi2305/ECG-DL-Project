@@ -25,7 +25,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | Viterbi signal extraction + calibration | ✅ done |
 | 1 | Fixed 3x4 + rhythm layout estimation | ✅ done |
 | 1 | Training data: 977 records × 9 image types in the canonical frame | ✅ generated on Kaggle (4 CPU shards); QC pass 83–96 % per type |
-| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ⏳ training on Kaggle T4s |
+| 1 | Segmentation models: U-Net and SegFormer (2-channel) | ✅ U-Net trained (val 18.2 dB); ⏳ SegFormer training |
 | 1 | Training loop with metric-based validation | ✅ verified locally (15.2 dB on an unseen record after 3 min) |
 | 1 | Competition record → PTB-XL id matching, train/val/test split | ✅ all 977 matched (corr ≥ 0.978): 779 / 88 / 110 |
 | 1 | Test-time rectification: template mode (SIFT + grid refinement) | ✅ done; generic mode written, untested on photos |
@@ -380,4 +380,25 @@ python -m ecgdigit.segment.train --config configs/debug_local.yaml --labels data
 
 ## Results
 
-*To be filled in as training runs finish (val SNR per image type, U-Net vs SegFormer, end-to-end).*
+### Segmentation (U-Net ResNet34, 30 epochs, Kaggle T4, ~4 h)
+
+6,498 training images (QC-passed, geometry-checked) from 779 records. Validation: 120 images from the PTB-XL
+fold-9 records, with **training-quality alignment** (label-refined warp), so this measures segmentation +
+extraction only.
+
+| Type | 0001 | 0003 | 0004 | 0005 | 0006 | 0009 | 0010 | 0011 | 0012 | **all** |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| val SNR (dB) | 24.1 | 18.0 | 16.9 | 16.9 | 15.9 | 15.9 | 15.7 | 14.4 | 14.9 | **18.2** |
+
+It plateaued from about epoch 20 (17.8 → 18.2 dB).
+
+**End-to-end with real test-time rectification** (template SIFT + grid refinement, no labels), one held-out
+fold-10 record, all 9 image types: **17.2 dB** (0001 23.4, 0005 18.0, 0006 19.6, 0012 16.0, 0011 13.8, 0009 12.0,
+0010 8.4, 0004 7.4, 0003 7.1). The full held-out evaluation (88 val + 110 test records) is running on Kaggle.
+
+### Classifier (PTB-XL fold 10, layout-masked input)
+
+Macro AUROC **0.930** (see the classifier section above).
+
+*SegFormer comparison, full end-to-end numbers, diagnosis agreement and the competition score are added as runs
+finish.*
