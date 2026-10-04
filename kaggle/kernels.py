@@ -136,6 +136,15 @@ roots = " ".join(str(r) for r in K.synthetic_roots())
 sh(f"python -m ecgdigit.segment.train_leadnet --synth {roots} --out /kaggle/working/leadnet --epochs 25 "
    f"--samples-per-epoch 6000 --batch 12")
 ''')
+    # second account: YOLO layout detector on the per-lead synthetic pages (they carry YOLO boxes too);
+    # shards 1-3 finished first, so start with those
+    ks["ecg-train-layout-b"] = dict(
+        title="ecg-train-layout-b", gpu=True, datasets=[CODE_DS], kernels=[f"{USER}/ecg-synth-lead-{i}" for i in (1, 2, 3)],
+        accounts={"second"}, competition=False,
+        body='''sh("pip install -q ultralytics")
+roots = " ".join(str(r) for r in K.synthetic_roots())
+sh(f"python {code}/scripts/train_layout.py --synth {roots} --out /kaggle/working/layout --epochs 60 --batch 8 --imgsz 1280")
+''')
     # Offline code-competition submission: no internet, only torch/cv2/numpy/scipy/pandas needed.
     ks["ecg-submit"] = dict(
         title="ecg-submit", gpu=True, internet=False, datasets=[CODE_DS, MODELS_DS], kernels=[],
