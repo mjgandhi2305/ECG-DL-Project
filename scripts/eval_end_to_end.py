@@ -60,7 +60,7 @@ def main():
     ap.add_argument("--data-root", required=True)
     ap.add_argument("--ptbxl", required=True)
     ap.add_argument("--splits", required=True)
-    ap.add_argument("--seg-model", required=True, help="TorchScript")
+    ap.add_argument("--seg-model", required=True, nargs="+", help="TorchScript file(s); several = ensemble")
     ap.add_argument("--canonical", required=True)
     ap.add_argument("--classifier", required=True, help="classify.train best.pt")
     ap.add_argument("--split", default="test", choices=["val", "test"])
@@ -74,8 +74,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 
-    seg = torch.jit.load(a.seg_model, map_location=device).eval()
-    dig = Digitiser(lambda rgb: predict_page(seg, rgb, device=device, amp=device == "cuda"),
+    segs = [torch.jit.load(m, map_location=device).eval() for m in a.seg_model]
+    dig = Digitiser([(lambda rgb, s=s: predict_page(s, rgb, device=device, amp=device == "cuda")) for s in segs],
                     Canonical.load(a.canonical))
     ck = torch.load(a.classifier, map_location="cpu", weights_only=False)
     clf = {"xresnet1d50": xresnet1d50, "xresnet1d101": xresnet1d101}[ck["arch"]](12, len(CLASSES))
@@ -94,7 +94,7 @@ def main():
     ds = KaggleECG(a.data_root)
     if a.only_local:
         ids = [(r, e) for r, e in ids if (Path(a.data_root) / "train" / str(r) / f"{r}-0001.png").exists()]
-    rows = []
+    rows, lead_rows = [], []
     t0 = time.time()
     for k, (rid, ecg_id) in enumerate(ids, 1):
         rec = ds.record(int(rid))
@@ -108,6 +108,11 @@ def main():
                 snr = record_snr(gt, res.signals, rec.fs)
                 p_dig = classify(to_100hz_masked(res.signals, rec.fs))
                 n_bad = sum(q.status == "unreadable" for q in res.quality.values())
+                for l, q in res.quality.items():  # per-lead features vs true SNR, for calibrate_quality.py
+                    lead_rows.append({"id": rid, "type": t, "lead": l, "true_db": snr["per_lead_db"].get(l),
+                                      "coverage": q.coverage, "mean_conf": q.mean_conf,
+                                      "ensemble_snr_db": q.ensemble_snr_db, "status": q.status,
+                                      "amp_mv": float(np.ptp(res.signals[l]))})
             except Exception as e:  # keep evaluating; record the failure
                 print("failed", rid, t, repr(e), flush=True)
                 snr, p_dig, n_bad = {"snr_linear": 0.0, "snr_db": float("-inf"), "per_lead_db": {}}, p_orig * np.nan, 12
@@ -121,6 +126,7 @@ def main():
         print(f"[{k}/{len(ids)}] {rid} ({time.time() - t0:.0f}s)", flush=True)
     df = pd.DataFrame(rows)
     df.to_csv(out / "per_image.csv", index=False)
+    pd.DataFrame(lead_rows).to_csv(out / "per_lead.csv", index=False)
 
     summary = {"split": a.split, "mode": a.mode, "n_records": len(ids), "n_images": len(df),
                "snr_db_overall": dataset_score(df.snr_linear.tolist()),

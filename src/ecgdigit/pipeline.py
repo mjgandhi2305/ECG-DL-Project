@@ -60,9 +60,14 @@ class Result:
 
 
 class Digitiser:
-    def __init__(self, predict_fn, canonical: Canonical):
-        """predict_fn(rgb_page) -> (2, H, W) probabilities (torch or ONNX backend)."""
-        self.predict = predict_fn
+    def __init__(self, predict_fn, canonical: Canonical, quality_cfg: dict | None = None):
+        """predict_fn(rgb_page) -> (2, H, W) probabilities (torch or ONNX backend), or a list
+        of such functions: an ensemble. The signal comes from the averaged probabilities;
+        per-member signals give each lead's disagreement-based predicted SNR (quality flag).
+        quality_cfg: thresholds for assess_lead (calibrated on validation, see
+        scripts/calibrate_quality.py)."""
+        self.predicts = list(predict_fn) if isinstance(predict_fn, (list, tuple)) else [predict_fn]
+        self.quality_cfg = quality_cfg or {}
         self.canon = canonical
         self._tfeats = sift_features(canonical.template)
         self._tgrid = grid_response(canonical.template)
@@ -85,7 +90,9 @@ class Digitiser:
         used = "template" if page is not None else "generic"
         if page is None:
             page = self.rectify_generic(img_bgr)
-        probs = self.predict(cv2.cvtColor(page, cv2.COLOR_BGR2RGB))
+        rgb = cv2.cvtColor(page, cv2.COLOR_BGR2RGB)
+        member_probs = [p(rgb) for p in self.predicts]
+        probs = np.mean(member_probs, 0) if len(member_probs) > 1 else member_probs[0]
         if used == "template" and not adapt_layout:
             geom = self.canon.geom()
         else:
@@ -95,5 +102,11 @@ class Digitiser:
                 geom = self.canon.geom()
         traces = digitise_probs(probs[0], geom, fs)
         traces.pop("II_short", None)
-        quality = {l: assess_lead(tr) for l, tr in traces.items()}
+        members = {l: [] for l in traces}
+        if len(member_probs) > 1:
+            for mp in member_probs:
+                for l, tr in digitise_probs(mp[0], geom, fs).items():
+                    if l in members:
+                        members[l].append(tr.signal_mv)
+        quality = {l: assess_lead(tr, members[l] or None, **self.quality_cfg) for l, tr in traces.items()}
         return Result({l: tr.signal_mv for l, tr in traces.items()}, fs, traces, quality, page, probs, geom, used)
