@@ -1,75 +1,87 @@
-"""Calibrate the per-lead quality flags against true per-lead SNR on the validation split.
+"""Calibrate the per-lead quality flags against true per-lead SNR.
 
 Input: per_lead.csv from eval_end_to_end.py (one row per lead per image: true SNR in dB
-and the quality features: path coverage, mean confidence, ensemble predicted SNR).
-A lead is "bad" if its true SNR < --bad-db and "good" if >= --good-db.
+and the quality features: ensemble predicted SNR (U-Net vs SegFormer disagreement),
+path coverage, mean confidence, peak-to-peak amplitude). A lead is "bad" if its true
+SNR < --bad-db.
 
-Picks the assess_lead thresholds:
-  unreadable  ensemble_snr_db < min_snr  or  coverage < min_coverage   (F1-optimal for "bad")
-  check       ensemble_snr_db < ok_snr   or  coverage < ok_coverage    (F1-optimal for "not good")
-and reports each feature's AUROC for finding bad leads plus the confusion matrix of the
-calibrated flags. Writes quality.json (kwargs for quality.assess_lead / Digitiser(quality_cfg=...)).
+Fits a logistic model P(bad | features) on the validation leads, in two variants:
+  ensemble  features include the U-Net/SegFormer disagreement (needs both models)
+  single    without it (one model, e.g. the app's default)
+Operating points are chosen on validation:
+  unreadable  P >= t_u, where validation precision reaches --unreadable-precision
+  check       P >= t_c, where validation recall of bad leads reaches --check-recall
+Reports AUROC / precision / recall on --test leads (never used for fitting).
+Writes a JSON consumed by quality.QualityModel (pure numpy at inference).
 
-    python scripts/calibrate_quality.py --per-lead eval_val/per_lead.csv --out quality.json
+    python scripts/calibrate_quality.py --val eval_val/per_lead.csv --test eval_test/per_lead.csv \
+        --out artifacts/quality/quality_model.json
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import f1_score, roc_auc_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import precision_recall_curve, roc_auc_score
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from ecgdigit.quality import quality_features  # noqa: E402
 
 
-def best_threshold(score: np.ndarray, positive: np.ndarray, grid: np.ndarray) -> tuple[float, float]:
-    """Threshold t on 'score < t => positive' that maximises F1."""
-    f1 = [f1_score(positive, score < t, zero_division=0) for t in grid]
-    k = int(np.argmax(f1))
-    return float(grid[k]), float(f1[k])
+def frame_features(d: pd.DataFrame, use_ensemble: bool) -> np.ndarray:
+    return np.stack([quality_features(r.coverage, r.mean_conf, r.amp_mv,
+                                      r.ensemble_snr_db if use_ensemble else None) for r in d.itertuples()])
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--per-lead", required=True)
+    ap.add_argument("--val", required=True)
+    ap.add_argument("--test", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--bad-db", type=float, default=3.0)
-    ap.add_argument("--good-db", type=float, default=10.0)
+    ap.add_argument("--unreadable-precision", type=float, default=0.5)
+    ap.add_argument("--check-recall", type=float, default=0.6)
     a = ap.parse_args()
 
-    df = pd.read_csv(a.per_lead).dropna(subset=["true_db"])
-    df = df[np.isfinite(df.true_db)]
-    bad = (df.true_db < a.bad_db).to_numpy()
-    not_good = (df.true_db < a.good_db).to_numpy()
-    report = {"n_leads": int(len(df)), "frac_bad": float(bad.mean()), "frac_not_good": float(not_good.mean())}
-
-    feats = [f for f in ("ensemble_snr_db", "coverage", "mean_conf") if f in df and df[f].notna().any()]
-    report["auroc_bad"] = {f: float(roc_auc_score(bad, -df[f].fillna(df[f].min()))) for f in feats if 0 < bad.mean() < 1}
-    report["spearman_true_vs"] = {f: float(df[[f, "true_db"]].corr("spearman").iloc[0, 1]) for f in feats}
-
-    cfg = {}
-    if "ensemble_snr_db" in feats:
-        e = df.ensemble_snr_db.fillna(-99).to_numpy()
-        cfg["min_snr"], report["f1_bad_snr"] = best_threshold(e, bad, np.arange(-5, 30.5, 0.5))
-        cfg["ok_snr"], report["f1_notgood_snr"] = best_threshold(e, not_good, np.arange(cfg["min_snr"], 40.5, 0.5))
-    c = df.coverage.to_numpy()
-    cfg["min_coverage"], report["f1_bad_cov"] = best_threshold(c, bad, np.arange(0.05, 1.0, 0.025))
-    cfg["ok_coverage"], report["f1_notgood_cov"] = best_threshold(c, not_good, np.arange(cfg["min_coverage"], 1.0, 0.025))
-
-    # confusion of calibrated flags vs truth
-    unread = c < cfg["min_coverage"]
-    check = c < cfg["ok_coverage"]
-    if "min_snr" in cfg:
-        unread |= e < cfg["min_snr"]
-        check |= e < cfg["ok_snr"]
-    pred = np.where(unread, "unreadable", np.where(check, "check", "ok"))
-    truth = np.where(bad, "bad", np.where(not_good, "mid", "good"))
-    report["confusion"] = pd.crosstab(pd.Series(truth, name="true"), pd.Series(pred, name="flag")).to_dict()
-    report["median_true_db_by_flag"] = {k: float(np.median(df.true_db[pred == k])) for k in np.unique(pred)}
-
-    json.dump(cfg, open(a.out, "w"), indent=2)
-    print(json.dumps({"quality_cfg": cfg, **report}, indent=2))
+    va, te = pd.read_csv(a.val), pd.read_csv(a.test)
+    va, te = va[np.isfinite(va.true_db)], te[np.isfinite(te.true_db)]
+    yv, yt = (va.true_db < a.bad_db).to_numpy(), (te.true_db < a.bad_db).to_numpy()
+    out = {"bad_db": a.bad_db, "models": {}}
+    report = {"val_leads": int(len(va)), "test_leads": int(len(te)), "val_frac_bad": float(yv.mean()),
+              "test_frac_bad": float(yt.mean())}
+    for variant, use_ens in (("ensemble", True), ("single", False)):
+        Xv, Xt = frame_features(va, use_ens), frame_features(te, use_ens)
+        mu, sd = Xv.mean(0), Xv.std(0) + 1e-9
+        lr = LogisticRegression(C=1.0, max_iter=5000, class_weight="balanced").fit((Xv - mu) / sd, yv)
+        pv = lr.predict_proba((Xv - mu) / sd)[:, 1]
+        pt = lr.predict_proba((Xt - mu) / sd)[:, 1]
+        prec, rec, thr = precision_recall_curve(yv, pv)
+        ok_p = np.where(prec[:-1] >= a.unreadable_precision)[0]
+        t_u = float(thr[ok_p[0]]) if ok_p.size else float(thr[-1])
+        ok_r = np.where(rec[:-1] >= a.check_recall)[0]
+        t_c = float(thr[ok_r[-1]]) if ok_r.size else float(thr[0])
+        t_c = min(t_c, t_u)
+        out["models"][variant] = {"w": lr.coef_[0].tolist(), "b": float(lr.intercept_[0]), "mu": mu.tolist(),
+                                  "sd": sd.tolist(), "t_unreadable": t_u, "t_check": t_c}
+        u, c = pt >= t_u, (pt >= t_c) & (pt < t_u)
+        report[variant] = {
+            "test_auroc_bad": float(roc_auc_score(yt, pt)),
+            "unreadable": {"test_precision": float(yt[u].mean()) if u.any() else None,
+                           "test_recall": float(u[yt].mean()), "frac_flagged": float(u.mean())},
+            "check_or_worse": {"test_recall": float((pt >= t_c)[yt].mean()), "frac_flagged": float((pt >= t_c).mean())},
+            "median_true_db": {"ok": float(np.median(te.true_db[pt < t_c])), "check": float(np.median(te.true_db[c]))
+                               if c.any() else None, "unreadable": float(np.median(te.true_db[u])) if u.any() else None},
+        }
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.out).write_text(json.dumps(out, indent=2))
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

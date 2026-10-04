@@ -35,7 +35,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ⏳ training on Kaggle (2nd account) |
 | 2 | LeadNet: lead-conditioned extraction for overlapping leads | ✅ trained; 12x1 median lead SNR 14.8 → 26.8 dB |
 | 2 | Synthetic pages: patched ecg-image-kit, 4 layouts, 10k images | ⏳ generating on Kaggle (4 CPU shards) |
-| 3 | Per-lead uncertainty (ensemble disagreement / predicted SNR) | ⬜ |
+| 3 | Per-lead uncertainty: U-Net/SegFormer disagreement + calibrated logistic P(unreliable) | ✅ test AUROC 0.867 for bad leads; per-lead decisions still noisy |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ✅ κ 0.73–0.98, AUROC almost unchanged |
 | 4 | Gradio app (ONNX Runtime): overlay, 12-lead plot, quality table, alerts, CSV/WFDB export | ✅ runs end to end with placeholder models |
@@ -428,7 +428,35 @@ alone**, and SegFormer is kept only as an ensemble member whose disagreement wit
 differed by up to ±2 dB per image type on 4 records. Seeding OpenCV's RNG makes the pipeline deterministic
 (identical signals on re-runs).
 
-### End-to-end on held-out records (Kaggle `ecg-eval`)
+### Final end-to-end on held-out records (Kaggle `ecg-eval` v2: scan fix, deterministic registration)
+
+| Split | all | 0001 | 0003 | 0004 | 0005 | 0006 | 0009 | 0010 | 0011 | 0012 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| val (88 records) | **17.1** | 23.3 | 15.0 | 15.2 | 13.0 | 17.4 | 13.6 | 14.2 | 14.9 | 14.8 |
+| test (110 records) | **17.5** | 23.4 | 15.6 | 15.7 | 13.6 | 17.9 | 13.0 | 15.1 | 15.5 | 15.5 |
+
+The scan fix holds on all held-out records (test 0003/0004: 8.1/7.9 → 15.6/15.7 dB). Diagnosis agreement
+(test): κ 0.92–1.00 for NORM/MI/STTC/CD/AFib, 0.74 for HYP.
+
+### Per-lead quality flags (Phase 3)
+
+Features per lead: path coverage, mean confidence, amplitude and (with both models) the U-Net/SegFormer
+disagreement ("predicted SNR"). A logistic model P(true lead SNR < 3 dB) is fitted on the 9,504 validation
+leads; thresholds are chosen on validation (unreadable at 50 % precision, check at 60 % recall). Results on the
+11,880 **test** leads (3.8 % bad):
+
+| | test AUROC | unreadable: precision / recall / flagged | check-or-worse: recall / flagged | median true SNR ok / check / unreadable |
+| --- | --- | --- | --- | --- |
+| ensemble (U-Net + SegFormer) | **0.867** | 78 % / 10 % / 0.5 % | 53 % / 9 % | 16.8 / 11.5 / 0.7 dB |
+| single model (app default) | 0.839 | 58 % / 3 % / 0.2 % | 56 % / 13 % | 16.7 / 14.4 / 0.1 dB |
+
+Single features alone reach 0.78–0.82. On average the flags separate quality well, and "unreadable" is a
+high-precision alarm. **Per lead they are still noisy**: on one held-out stained photo the app flagged V2/V3
+(true 20.6/21.7 dB) and missed V5 (1.9 dB). A learned per-lead quality network (lead crop + probability strip →
+predicted SNR) is the natural next step.
+
+### First end-to-end run (`ecg-eval` v1, before the scan fix)
+
 
 Full pipeline on raw images: template rectification (SIFT + grid refinement, no labels) → U-Net →
 Viterbi → competition metric. Competition records in PTB-XL fold 9 (val, 88) and fold 10 (test, 110),
@@ -444,7 +472,7 @@ all 9 image types:
 after 8.5 s). Cause: grid refinement threw away tiles whose shift differed from the *page-wide median*, which
 is exactly the real local stretch near the right edge of a scan. Fix: compare each tile with its spatial
 neighbours. Effect (4 local records × 9 types): scans 0003/0004 **~8 → 16.7 / 17.2 dB**, overall **18.3 dB**;
-held-out record 19030958-0003: 7.1 → 16.2 dB. A re-run of the full held-out evaluation with the fix is pending.
+held-out record 19030958-0003: 7.1 → 16.2 dB. Confirmed on all held-out records by `ecg-eval` v2 (above).
 
 ### Application-level proof: diagnosis from the digitised signal (held-out test records)
 

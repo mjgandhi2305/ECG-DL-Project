@@ -62,7 +62,7 @@ class Result:
 
 class Digitiser:
     def __init__(self, predict_fn, canonical: Canonical, quality_cfg: dict | None = None, layout_detector=None,
-                 ensemble_signal: str = "first", lead_model=None, device: str = "cpu"):
+                 ensemble_signal: str = "first", lead_model=None, device: str = "cpu", quality_model=None):
         """predict_fn(rgb_page) -> (2, H, W) probabilities (torch or ONNX backend), or a list
         of such functions: an ensemble. The signal comes from the averaged probabilities;
         per-member signals give each lead's disagreement-based predicted SNR (quality flag).
@@ -80,6 +80,7 @@ class Digitiser:
         # 14.8 -> 26.8 dB on held-out synthetic pages); template mode keeps the page model,
         # which is better on the competition pages (18.4 vs 16.8 dB).
         self.lead_model, self.device = lead_model, device
+        self.quality_model = quality_model  # quality.QualityModel (calibrated), optional
         self.detector = layout_detector
         self.predicts = list(predict_fn) if isinstance(predict_fn, (list, tuple)) else [predict_fn]
         self.quality_cfg = quality_cfg or {}
@@ -142,5 +143,6 @@ class Digitiser:
                 for l, tr in digitise_probs(mp[0], geom, fs).items():
                     if l in members:
                         members[l].append(tr.signal_mv)
-        quality = {l: assess_lead(tr, members[l] or None, **self.quality_cfg) for l, tr in traces.items()}
+        quality = {l: assess_lead(tr, members[l] or None, model=self.quality_model, **self.quality_cfg)
+                   for l, tr in traces.items()}
         return Result({l: tr.signal_mv for l, tr in traces.items()}, fs, traces, quality, page, probs, geom, used)

@@ -62,7 +62,10 @@ class ECGApp:
 
             ts = torch.jit.load(str(art / "model_ts.pt"), map_location="cpu").eval()
             predict = lambda rgb: predict_page(ts, rgb)  # noqa: E731
-        self.digitiser = Digitiser(predict, Canonical.load(art / "canonical"))
+        from .quality import QualityModel
+
+        qm = QualityModel(art / "quality_model.json") if (art / "quality_model.json").exists() else None
+        self.digitiser = Digitiser(predict, Canonical.load(art / "canonical"), quality_model=qm)
         self.clf = _onnx_session(art / "classifier.onnx") if (art / "classifier.onnx").exists() else None
         meta = art / "classifier.json"
         self.clf_meta = json.loads(meta.read_text()) if meta.exists() else {"classes": CLASSES, "thresholds": {}}
@@ -134,8 +137,10 @@ class ECGApp:
 
     @staticmethod
     def quality_table(res: Result) -> pd.DataFrame:
-        return pd.DataFrame([{"lead": l, "status": q.status, "coverage": round(q.coverage, 2),
-                              "confidence": round(q.mean_conf, 2), "notes": "; ".join(q.reasons)}
+        return pd.DataFrame([{"lead": l, "status": q.status,
+                              "P(unreliable)": None if q.p_unreliable is None else round(q.p_unreliable, 2),
+                              "coverage": round(q.coverage, 2), "confidence": round(q.mean_conf, 2),
+                              "notes": "; ".join(q.reasons)}
                              for l, q in res.quality.items()])
 
     @staticmethod
