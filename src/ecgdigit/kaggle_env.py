@@ -54,6 +54,11 @@ def find_file(name: str) -> Path:
     return hits[0]
 
 
+def synthetic_roots() -> list[Path]:
+    """Output dirs of the ecg-synth-* kernels (each has images/, yolo/, labels/, meta/, index_*.csv)."""
+    return sorted({p.parent for p in _find("index_*.csv", max_depth=5) if (p.parent / "yolo").is_dir()})
+
+
 def merge_label_dirs(out: str | Path) -> Path:
     """Merge make_labels shard outputs (each with images/, labels/, qc.csv, geometry.csv)
     into one directory of symlinks + concatenated CSVs. Shards are applied in sorted

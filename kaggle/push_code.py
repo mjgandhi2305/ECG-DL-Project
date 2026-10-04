@@ -25,7 +25,7 @@ def main():
     a = ap.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "ecgdigit-code"
-        for d in ("src", "scripts", "configs"):
+        for d in ("src", "scripts", "configs", "third_party_patches"):
             shutil.copytree(REPO / d, stage / d, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
         shutil.copy(REPO / "pyproject.toml", stage / "pyproject.toml")
         (stage / "ECGDIGIT_CODE").write_text("marker file used by ecgdigit.kaggle_env.code_root()\n")

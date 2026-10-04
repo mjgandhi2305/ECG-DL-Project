@@ -32,8 +32,8 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | End-to-end digitiser (`pipeline.py`) + per-lead quality v1 | ✅ runs; quality flags not calibrated yet |
 | 1 | Kaggle kernels: matching, labels (4 shards), training, offline submission | ✅ written; matching + labels running |
 | 1 | TorchScript / ONNX export | ✅ verified (ONNX vs PyTorch max diff 2e-4) |
-| 2 | YOLO lead/calibration-pulse detector (ecg-image-kit synthetic boxes) | ⬜ |
-| 2 | ecg-image-kit synthetic pretraining data from PTB-XL | ⬜ |
+| 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ✅ code + smoke test; training on Kaggle after synthesis |
+| 2 | Synthetic pages: patched ecg-image-kit, 4 layouts, 10k images | ⏳ generating on Kaggle (4 CPU shards) |
 | 3 | Per-lead uncertainty (ensemble disagreement / predicted SNR) | ⬜ |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ⬜ |
@@ -180,6 +180,33 @@ mapped page quad. A first grid-refinement attempt (morphological line filter + p
 failed: the filter erased the dashed minor lines and phase correlation aliased to the wrong grid
 period. Snapping each lead's time extent to the predicted curve did not help (−1.2 dB).
 
+## Synthetic data and the layout detector (Phase 2)
+
+**Generator.** ecg-image-kit at a pinned commit plus our patch (`third_party_patches/ecg-image-kit.patch`, applied
+by `scripts/setup_ecg_image_kit.sh`). The patch:
+
+* adds several rhythm strips (`--full_mode II,V1,V5`),
+* stores **separate calibration-pulse boxes** (upstream merges them into the first lead's box and drops them
+  after augmentation) and trace-only lead boxes,
+* uses the standard clinical lead order for 6x2 and 12x1 (upstream reuses the 3x4 order),
+* fixes a crash with no rhythm strip and a temp-file race in parallel handwriting.
+
+ecg-image-kit needs Python 3.10 + TensorFlow 2.14. Locally it runs in a separate conda env `ecgkit`; on Kaggle
+(Python 3.13) each kernel builds a 3.10 interpreter with `uv`.
+
+**Data** (`scripts/make_synthetic.py`): 10,000 pages from PTB-XL folds 1–8 at 200 DPI. Layouts 3x4+II (40 %),
+3x4 + rhythm II/V1/V5 (20 %), 6x2+II (20 %), 12x1 (20 %). Degradations: wrinkles/creases 50 %; noise, colour
+temperature and ±2° rotation 60 % (pages are deskewed before detection, so rotation stays small); handwriting
+25 %; B/W 20 %; printed header 50 %; calibration pulse 90 %; random grid colours. Each page is stored compactly
+(JPEG, YOLO txt, curve/stroke PNGs, JSON metadata) and the raw kit output (~12 MB/page) is deleted.
+Speed: ~0.8 s/page with 6 local workers.
+
+**Detector** (`layout/yolo.py`): YOLO11s, imgsz 1280, 3 classes on the rectified page: lead trace, calibration
+pulse, lead-name label. No flips; little rotation and moderate scale augmentation. A small CNN
+(`layout/lead_names.py`) reads each name crop as one of the 12 leads. Names are paired to traces by Hungarian
+assignment (name's left edge vs. trace start, plus vertical gap). Pulses are paired to the first trace of their
+row and give a grid-independent voltage scale (1 mV = pulse height).
+
 ## Downstream classifier
 
 * **Labels**: the standard PTB-XL superclasses (NORM, MI, STTC, CD, HYP: any diagnostic SCP statement mapping
@@ -276,6 +303,8 @@ src/ecgdigit/
   classify/            PTB-XL labels + layout masking, xresnet1d, training
   kaggle_env.py        input discovery inside Kaggle kernels
   layout/fixed.py      fixed 3x4 + rhythm layout estimation
+  layout/yolo.py       YOLO layout detector, name/pulse pairing, dataset builder
+  layout/lead_names.py lead-name reader CNN
   data/kaggle_ecg.py   competition data access
   segment/             models (U-Net, SegFormer), data/augmentations, losses, tiled inference,
                        training, TorchScript/ONNX export
@@ -284,13 +313,18 @@ scripts/
   match_ptbxl.py       competition record → PTB-XL ecg_id, split by PTB-XL folds
   make_template.py     page template + layout constants for test-time rectification
   predict_submission.py  offline submission writer
+  make_synthetic.py    synthetic pages with the patched ecg-image-kit
+  setup_ecg_image_kit.sh  clone ecg-image-kit at the pinned commit + apply our patch
+  train_layout.py      train YOLO + lead-name reader
+  eval_end_to_end.py   SNR per image type + digitised-vs-original diagnosis agreement
 kaggle/
   push_code.py         upload code as private dataset mitengandhi/ecgdigit-code
   push_models.py       upload TorchScript weights + template as mitengandhi/ecgdigit-models
   kernels.py           define / push / poll / download the Kaggle kernels
 app/app.py             Gradio UI
 configs/               training configs (unet.yaml, segformer.yaml, debug_local.yaml)
-tests/                 pytest: metric vs official doctests, extraction round-trips, layout masking
+third_party_patches/   ecg-image-kit.patch
+tests/                 pytest: metric vs official doctests, extraction round-trips, layout masking, box pairing
 ```
 
 ---

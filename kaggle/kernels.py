@@ -72,6 +72,20 @@ sh(f"python {code}/scripts/match_ptbxl.py --comp-root {K.competition_root()} --p
         body=f'''sh(f"python {{code}}/scripts/make_labels.py --data-root {{K.competition_root()}} "
    f"--out /kaggle/working/labels --workers 4 --ids {fix_ids}")
 ''')
+    # Synthetic pages (ecg-image-kit needs Python 3.10 + TF 2.14; Kaggle runs 3.13, so build a
+    # separate interpreter with uv). Signals from PTB-XL folds 1-8.
+    synth_setup = '''sh("pip install -q uv")
+sh("uv python install 3.10 && uv venv /tmp/kitenv --python 3.10 -q")
+sh(f"bash {code}/scripts/setup_ecg_image_kit.sh /tmp/ecg-image-kit")
+sh("uv pip install -q --python /tmp/kitenv/bin/python -r /tmp/ecg-image-kit/codes/ecg-image-generator/requirements.txt "
+   "https://s3-us-west-2.amazonaws.com/ai2-s2-scispacy/releases/v0.5.0/en_core_sci_sm-0.5.0.tar.gz")
+'''
+    for slug, n_total, shard, n_shards in [("ecg-synth-smoke", 8, 0, 1)] + [(f"ecg-synth-{i}", 10000, i, 4) for i in range(4)]:
+        ks[slug] = dict(
+            title=slug, gpu=False, datasets=[CODE_DS, PTBXL_DS], kernels=[],
+            body=synth_setup + f'''sh(f"/tmp/kitenv/bin/python {{code}}/scripts/make_synthetic.py --ptbxl {{K.ptbxl_root()}} "
+   f"--kit /tmp/ecg-image-kit --out /kaggle/working/synthetic --n {n_total} --shard {shard}/{n_shards} --workers 4")
+''')
     label_kernels = [f"{USER}/ecg-make-labels-{i}" for i in range(N_LABEL_SHARDS)] + [f"{USER}/ecg-match-ptbxl"]
     for cfg in ("unet", "segformer"):
         ks[f"ecg-train-{cfg}"] = dict(
@@ -93,6 +107,13 @@ for split in ("val", "test"):
     sh(f"python {code}/scripts/eval_end_to_end.py --data-root {K.competition_root()} --ptbxl {K.ptbxl_root()} "
        f"--splits {K.find_file('splits.csv')} --seg-model {models}/model_ts.pt --canonical {models}/canonical "
        f"--classifier {K.find_file('best.pt')} --split {split} --out /kaggle/working/eval_{split}")
+''')
+    # Phase 2: YOLO layout detector + lead-name reader on the synthetic pages
+    ks["ecg-train-layout"] = dict(
+        title="ecg-train-layout", gpu=True, datasets=[CODE_DS], kernels=[f"{USER}/ecg-synth-{i}" for i in range(4)],
+        body='''sh("pip install -q ultralytics")
+roots = " ".join(str(r) for r in K.synthetic_roots())
+sh(f"python {code}/scripts/train_layout.py --synth {roots} --out /kaggle/working/layout --epochs 60 --batch 8 --imgsz 1280")
 ''')
     # Offline code-competition submission: no internet, only torch/cv2/numpy/scipy/pandas needed.
     ks["ecg-submit"] = dict(
