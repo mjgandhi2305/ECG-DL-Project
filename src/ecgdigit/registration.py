@@ -206,6 +206,20 @@ def refine_with_labels(reg: Registration, tgt: np.ndarray, curve: np.ndarray, it
     return reg
 
 
+def _locally_consistent(centres: np.ndarray, offs: np.ndarray, radius: float, tol: float) -> np.ndarray:
+    """Keep tiles whose offset agrees (within tol px) with the median of their spatial
+    neighbours. A page-wide median would reject real local distortion, e.g. a scan
+    stretched near one edge, which is exactly what this refinement must capture."""
+    keep = np.zeros(len(centres), bool)
+    for i in range(len(centres)):
+        nb = np.linalg.norm(centres - centres[i], axis=1) <= radius
+        nb[i] = False
+        if nb.sum() < 2:
+            continue
+        keep[i] = np.linalg.norm(offs[i] - np.median(offs[nb], 0)) <= tol
+    return keep
+
+
 def refine_with_template_grid(reg: Registration, tgt: np.ndarray, template_grid: np.ndarray, iters: int = 2,
                               tile: int = 192, stride: int = 96, max_shift: int = 12, min_peak: float = 0.3,
                               smoothing: float = 20.0) -> Registration:
@@ -247,8 +261,7 @@ def refine_with_template_grid(reg: Registration, tgt: np.ndarray, template_grid:
         if len(centres) < 10:
             break
         c, o = np.array(centres), np.array(offs)
-        dev = np.linalg.norm(o - np.median(o, 0), axis=1)
-        keep = dev <= max(3.0, 3 * np.median(dev))
+        keep = _locally_consistent(c, o, radius=2.5 * stride, tol=3.0)
         reg.ref_corrections.append(
             RBFInterpolator(c[keep], o[keep], kernel="thin_plate_spline", smoothing=smoothing, degree=1))
     return reg
