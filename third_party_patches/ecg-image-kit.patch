@@ -1,3 +1,34 @@
+diff --git a/codes/ecg-image-generator/HandwrittenText/generate.py b/codes/ecg-image-generator/HandwrittenText/generate.py
+index 4d779b8..733f22d 100644
+--- a/codes/ecg-image-generator/HandwrittenText/generate.py
++++ b/codes/ecg-image-generator/HandwrittenText/generate.py
+@@ -220,7 +220,8 @@ def get_handwritten(link,num_words,input_file,output_dir,x_offset=0,y_offset=0,h
+             ax[i].set_axis_off()
+             i=i+1
+             #Save the plot as HandwrittenText.png
+-        fig.savefig('HandwrittenText.png',dpi=1200)
++        hw_tmp = 'HandwrittenText_%d.png' % os.getpid()  # [ecgdigit patch] per-process temp file (parallel workers)
++        fig.savefig(hw_tmp,dpi=1200)
+         img_path = filename
+         file_head,file_tail = os.path.splitext(filename)
+         boxed_file = file_head + '-boxed' + file_tail
+@@ -230,7 +231,7 @@ def get_handwritten(link,num_words,input_file,output_dir,x_offset=0,y_offset=0,h
+         #Convert from RGBA to RGB
+         img_ecg = img_ecg.convert('RGB')
+         #Load the generated handwritten text image
+-        img_handwritten = Image.open('HandwrittenText.png')
++        img_handwritten = Image.open(hw_tmp)
+         #Convert the generated handwritten text image to RGB
+         img_handwritten = img_handwritten.convert('RGB')
+         #Resize the handwritten text image
+@@ -261,6 +262,6 @@ def get_handwritten(link,num_words,input_file,output_dir,x_offset=0,y_offset=0,h
+         plt.clf()
+         plt.cla()
+         
+-        os.remove('HandwrittenText.png')
++        os.remove(hw_tmp)
+         outfile = os.path.join(output_dir,tail)
+         return outfile
 diff --git a/codes/ecg-image-generator/ImageAugmentation/augment.py b/codes/ecg-image-generator/ImageAugmentation/augment.py
 index ded7f40..48bffba 100644
 --- a/codes/ecg-image-generator/ImageAugmentation/augment.py
