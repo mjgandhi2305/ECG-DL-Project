@@ -17,6 +17,7 @@ import numpy as np
 
 from .digitise import digitise_probs
 from .extract import LeadTrace
+from .layout.detected import geom_from_boxes, pulse_gain_correction
 from .layout.fixed import build_geom, estimate_layout
 from .quality import LeadQuality, assess_lead
 from .rectify import rectify
@@ -60,12 +61,15 @@ class Result:
 
 
 class Digitiser:
-    def __init__(self, predict_fn, canonical: Canonical, quality_cfg: dict | None = None):
+    def __init__(self, predict_fn, canonical: Canonical, quality_cfg: dict | None = None, layout_detector=None):
         """predict_fn(rgb_page) -> (2, H, W) probabilities (torch or ONNX backend), or a list
         of such functions: an ensemble. The signal comes from the averaged probabilities;
         per-member signals give each lead's disagreement-based predicted SNR (quality flag).
         quality_cfg: thresholds for assess_lead (calibrated on validation, see
-        scripts/calibrate_quality.py)."""
+        scripts/calibrate_quality.py).
+        layout_detector: optional layout.yolo.LayoutDetector; in generic mode it supplies
+        lead boxes, names and calibration pulses for any layout (else a 3x4 page is assumed)."""
+        self.detector = layout_detector
         self.predicts = list(predict_fn) if isinstance(predict_fn, (list, tuple)) else [predict_fn]
         self.quality_cfg = quality_cfg or {}
         self.canon = canonical
@@ -93,15 +97,23 @@ class Digitiser:
         rgb = cv2.cvtColor(page, cv2.COLOR_BGR2RGB)
         member_probs = [p(rgb) for p in self.predicts]
         probs = np.mean(member_probs, 0) if len(member_probs) > 1 else member_probs[0]
+        gain = 1.0
         if used == "template" and not adapt_layout:
             geom = self.canon.geom()
+        elif used == "generic" and self.detector is not None:
+            dets = self.detector.leads(page)
+            geom = geom_from_boxes([(d.name, d.box) for d in dets], CANONICAL_PX_PER_MM, *page.shape[:2])
+            gain = pulse_gain_correction([d.pulse_box for d in dets if d.pulse_box is not None], CANONICAL_PX_PER_MM)
         else:
             try:
                 geom = estimate_layout(probs[0], CANONICAL_PX_PER_MM)
             except ValueError:
                 geom = self.canon.geom()
         traces = digitise_probs(probs[0], geom, fs)
-        traces.pop("II_short", None)
+        traces = {l: tr for l, tr in traces.items() if not l.endswith("_short")}
+        if gain != 1.0:
+            for tr in traces.values():
+                tr.signal_mv = (tr.signal_mv * gain).astype(np.float32)
         members = {l: [] for l in traces}
         if len(member_probs) > 1:
             for mp in member_probs:

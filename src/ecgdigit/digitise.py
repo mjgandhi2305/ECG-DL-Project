@@ -15,9 +15,9 @@ def digitise_probs(curve_prob: np.ndarray, geom: PageGeom, fs: int, **kw) -> dic
     out: dict[str, LeadTrace] = {}
     for g in geom.leads:
         tr = extract_lead(curve_prob, g, geom.px_per_mm, fs, **kw)
-        if g.lead == "II":
-            full = (g.t1 - g.t0) >= RECORD_SECONDS - 1e-6
-            out["II" if full else "II_short"] = tr
+        if g.lead == "II" and (g.t1 - g.t0) < RECORD_SECONDS - 1e-6 and any(
+                o.lead == "II" and (o.t1 - o.t0) >= RECORD_SECONDS - 1e-6 for o in geom.leads):
+            out["II_short"] = tr  # fixed 3x4 layout: the row-2 copy of II next to the rhythm strip
         else:
             out[g.lead] = tr
     return out

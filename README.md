@@ -207,6 +207,21 @@ pulse, lead-name label. No flips; little rotation and moderate scale augmentatio
 assignment (name's left edge vs. trace start, plus vertical gap). Pulses are paired to the first trace of their
 row and give a grid-independent voltage scale (1 mV = pulse height).
 
+**Generic-mode geometry from detected boxes** (`layout/detected.py`). Each trace box becomes one lead.
+Time comes from its offset from the first trace in its row (25 mm/s), the name from the name reader
+(duplicated names: the widest copy keeps it), and the voltage scale is corrected by the calibration-pulse
+height. Checked with the *true* boxes and a *perfect* curve map on unrotated synthetic pages:
+
+| Layout | 3x4+II | 3x4 + 3 rhythm | 6x2+II | 12x1 |
+| --- | --- | --- | --- | --- |
+| median SNR | 25.2 dB | 23.5 dB | 24.0 dB | **0.9 dB** |
+
+Two lessons. (1) Even 2° of residual rotation drops a lead's correlation from 1.0 to 0.5–0.9 (the slope reads as
+baseline drift), so deskewing before extraction is essential. (2) **12x1 fails because the rows overlap**: large
+complexes cross into the neighbouring rows, and a single shared curve channel cannot tell which trace is which.
+Tighter bands and stronger priors do not fix it (best 3.2 dB). A real fix needs lead-conditioned extraction:
+crop each detected lead and predict only that lead's curve (open item).
+
 ## Downstream classifier
 
 * **Labels**: the standard PTB-XL superclasses (NORM, MI, STTC, CD, HYP: any diagnostic SCP statement mapping
@@ -305,6 +320,7 @@ src/ecgdigit/
   layout/fixed.py      fixed 3x4 + rhythm layout estimation
   layout/yolo.py       YOLO layout detector, name/pulse pairing, dataset builder
   layout/lead_names.py lead-name reader CNN
+  layout/detected.py   geometry from detected boxes (any layout), pulse gain correction
   data/kaggle_ecg.py   competition data access
   segment/             models (U-Net, SegFormer), data/augmentations, losses, tiled inference,
                        training, TorchScript/ONNX export

@@ -71,6 +71,8 @@ class ECGApp:
         """Digitised leads -> (1, 12, 1000) layout-masked 100 Hz array."""
         x = np.zeros((12, 1000), np.float32)
         for l, sig in res.signals.items():
+            if l not in LEADS:  # unnamed lead from generic mode
+                continue
             tr = res.traces[l]
             i0, i1 = int(round(tr.t0 * 100)), int(round(tr.t1 * 100))
             src_t = tr.t0 + np.arange(sig.size) / res.fs
@@ -114,14 +116,16 @@ class ECGApp:
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
-        fig, axes = plt.subplots(13, 1, figsize=(12, 15), sharex=True)
-        for ax, l in zip(axes, LEADS + ["II"]):
+        names = [l for l in LEADS if l in res.traces] + [l for l in res.traces if l not in LEADS]
+        fig, axes = plt.subplots(len(names), 1, figsize=(12, 1.15 * len(names) + 1), sharex=True, squeeze=False)
+        axes = axes[:, 0]
+        for ax, l in zip(axes, names):
             tr = res.traces[l]
             t = tr.t0 + np.arange(tr.signal_mv.size) / res.fs
             q = res.quality[l].status
             colour = {"ok": "k", "check": "tab:orange", "unreadable": "tab:red"}[q]
             ax.plot(t, tr.signal_mv, lw=0.8, color=colour)
-            ax.set_ylabel(l if ax is not axes[-1] else "II (10 s)", rotation=0, ha="right", va="center")
+            ax.set_ylabel(f"{l} ({tr.t1 - tr.t0:.1f} s)", rotation=0, ha="right", va="center")
             ax.set_xlim(0, 10)
             ax.grid(alpha=0.3)
         axes[-1].set_xlabel("time (s)")
@@ -139,7 +143,7 @@ class ECGApp:
         """One column per lead on a common 10 s time base; NaN outside each lead's printed window."""
         n = int(round(10 * res.fs))
         df = pd.DataFrame({"time_s": np.arange(n) / res.fs})
-        for l in LEADS:
+        for l in [l for l in LEADS if l in res.traces] + [l for l in res.traces if l not in LEADS]:
             col = np.full(n, np.nan)
             tr = res.traces[l]
             i0 = int(round(tr.t0 * res.fs))
@@ -158,6 +162,8 @@ class ECGApp:
         n = int(round(10 * res.fs))
         sig = np.zeros((n, 12))
         for k, l in enumerate(LEADS):
+            if l not in res.traces:
+                continue
             tr = res.traces[l]
             i0 = int(round(tr.t0 * res.fs))
             sig[i0:i0 + tr.signal_mv.size, k] = tr.signal_mv[: n - i0]
