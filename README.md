@@ -10,6 +10,9 @@ Take a phone photo or scan of a paper ECG and get back:
 Built on the PhysioNet "Digitization of ECG Images" Kaggle rerun (2025), PTB-XL and ecg-image-kit.
 Project spec: [`Claude.md`](Claude.md).
 
+**Full explanation (problem, technologies, architecture, every pipeline step in detail):
+[`docs/PROJECT_EXPLAINED.md`](docs/PROJECT_EXPLAINED.md)**
+
 > This repo holds **code only**. Datasets, generated images, labels, embeddings and model
 > weights are not committed (see `.gitignore`); everything is reproducible from the scripts below.
 
