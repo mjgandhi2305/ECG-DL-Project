@@ -65,7 +65,23 @@ class ECGApp:
         from .quality import QualityModel
 
         qm = QualityModel(art / "quality_model.json") if (art / "quality_model.json").exists() else None
-        self.digitiser = Digitiser(predict, Canonical.load(art / "canonical"), quality_model=qm)
+        # generic mode (any layout): YOLO lead/pulse/name detector + name reader + LeadNet, if present
+        detector, lead_model, device = None, None, "cpu"
+        if (art / "yolo.pt").exists():
+            import torch
+
+            from .layout.yolo import LayoutDetector
+            from .segment.leadnet import build_leadnet
+
+            device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+            reader = art / "name_reader.pt"
+            detector = LayoutDetector(art / "yolo.pt", reader if reader.exists() else None, device=device)
+            if (art / "leadnet.pt").exists():
+                lead_model = build_leadnet(pretrained=False)
+                lead_model.load_state_dict(torch.load(art / "leadnet.pt", map_location="cpu")["model"])
+                lead_model = lead_model.eval().to(device)
+        self.digitiser = Digitiser(predict, Canonical.load(art / "canonical"), quality_model=qm,
+                                   layout_detector=detector, lead_model=lead_model, device=device)
         self.clf = _onnx_session(art / "classifier.onnx") if (art / "classifier.onnx").exists() else None
         meta = art / "classifier.json"
         self.clf_meta = json.loads(meta.read_text()) if meta.exists() else {"classes": CLASSES, "thresholds": {}}
@@ -102,12 +118,21 @@ class ECGApp:
     def overlay(res: Result) -> np.ndarray:
         """Rectified page with each lead's extracted trace drawn in its quality colour (RGB)."""
         img = res.rectified.copy()
-        g = {lg.lead: lg for lg in res.geom.leads if not (lg.lead == "II" and lg.t1 - lg.t0 < 10)}
+        g = {}
+        for lg in res.geom.leads:  # a lead printed twice (short + rhythm strip): draw the longer copy
+            if lg.lead not in g or lg.t1 - lg.t0 > g[lg.lead].t1 - g[lg.lead].t0:
+                g[lg.lead] = lg
         ppmm = res.geom.px_per_mm
         for l, sig in res.signals.items():
-            lg = g[l]
-            xs = lg.x0 + np.arange(sig.size) / res.fs * 25 * ppmm
-            ys = lg.baseline_y - (sig - np.median(sig)) * 10 * ppmm
+            tr = res.traces[l]
+            if tr.x_px is not None:  # the extracted path itself, in page pixels
+                xs, ys = tr.x_px, tr.y_px
+            else:
+                lg = g[l]
+                px_per_s = (lg.x1 - lg.x0) / (lg.t1 - lg.t0)  # the lead's own time scale
+                base = lg.baseline_y if lg.baseline_y is not None else 0.5 * (lg.y0 + lg.y1)
+                xs = lg.x0 + np.arange(sig.size) / res.fs * px_per_s
+                ys = base - (sig - np.median(sig)) * 10 * ppmm
             pts = np.stack([xs, ys], 1).astype(np.int32).reshape(-1, 1, 2)
             cv2.polylines(img, [pts], False, STATUS_COLOUR[res.quality[l].status], 2, cv2.LINE_AA)
         return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)

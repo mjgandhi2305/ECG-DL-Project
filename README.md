@@ -32,13 +32,14 @@ Project spec: [`Claude.md`](Claude.md).
 | 1 | End-to-end digitiser (`pipeline.py`) + per-lead quality v1 | ✅ runs; quality flags not calibrated yet |
 | 1 | Kaggle kernels: matching, labels (4 shards), training, offline submission | ✅ written; matching + labels running |
 | 1 | TorchScript / ONNX export | ✅ verified (ONNX vs PyTorch max diff 2e-4) |
-| 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ⏳ training on Kaggle (2nd account) |
+| 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ✅ mAP50 0.995 / mAP50-95 0.941; names 99.9 % |
+| 2 | Generic mode (any layout): content-based rectification + YOLO + LeadNet | ✅ 11–17 dB median lead SNR on held-out synthetic pages |
 | 2 | LeadNet: lead-conditioned extraction for overlapping leads | ✅ trained; 12x1 median lead SNR 14.8 → 26.8 dB |
 | 2 | Synthetic pages: patched ecg-image-kit, 4 layouts | ✅ 4k per-lead pages (2nd account); the 10k main-account run hung and was stopped at Kaggle's 12 h limit |
 | 3 | Per-lead uncertainty: U-Net/SegFormer disagreement + calibrated logistic P(unreliable) | ✅ test AUROC 0.867 for bad leads; per-lead decisions still noisy |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ✅ κ 0.73–0.98, AUROC almost unchanged |
-| 4 | Gradio app (ONNX Runtime): overlay, 12-lead plot, quality table, alerts, CSV/WFDB export | ✅ runs end to end with placeholder models |
+| 4 | Gradio app: overlay, 12-lead plot, quality table (P(unreliable)), alerts, CSV/WFDB export | ✅ trained models; template + generic mode |
 
 ---
 
@@ -240,6 +241,38 @@ LeadNet, and template mode / the Kaggle submission keep the page U-Net. A minori
 jumps (>40 px) with both models (LeadNet halves them: 57 vs 111 of 316). These are what the quality flags
 must catch.
 
+**YOLO results** (YOLO11s, 60 epochs at 1280 px on 2,653 synthetic pages, 140 held-out pages): mAP50 **0.995**,
+mAP50-95 **0.941** (lead trace 0.845, calibration pulse 0.995, lead name 0.983). The name reader is **99.9 %**
+correct on 1,820 held-out name crops. **Inference runs at 1024 px, not 1280.** YOLO's box regression reaches at most
+~15 strides either side of an anchor (~960 px at the network input), so at 1280 every 10 s strip (1,968 px on the
+page) came out ~8.4 s long. At 1024: lead counts exact, names correct 99–100 % on every layout, box edges within
+0.8 px (median) / 3.7 px (p90).
+
+**Fine-tuning LeadNet on competition pages did not help** (with 8× synthetic replay; checkpoint chosen by pixel SNR):
+competition pages 16.8 → 16.2 dB (better on scans and photos, worse on clean renders), held-out synthetic
+12x1 median 26.8 → 25.1 dB. The original LeadNet is kept.
+
+**Generic mode end to end** (`Digitiser(..., layout_detector=..., lead_model=...)`, `mode="generic"`):
+1. warp the sheet flat if its outline is visible, resize to 2200 px wide;
+2. pass 1: YOLO + page U-Net. **Rotation from the traces** (Theil–Sen slope of each detected lead's curve; the
+   isoelectric baseline is horizontal on paper) and **scale from content with known size** (calibration pulses = 1 mV
+   = 10 mm; lead widths vs 2.5/5/10 s). This replaced the grid heuristics, which on dense 12x1 pages misread the scale
+   as 4.7–10.6 px/mm (true 7.87) and "deskewed" by ±6°;
+3. if tilted (> 0.15°) or off-scale (> 2 %), correct and detect again;
+4. each lead: printed duration snapped to 2.5/5/10 s, time scale = its own box width / duration (a 0.5 % stretch
+   already drifts QRS by ~25 ms), LeadNet extraction with the detected box, pulse-based gain correction.
+
+Median per-lead SNR (official alignment, true PTB-XL signal) on 24 held-out synthetic pages incl. rotated ones:
+
+| | 12x1 | 3x4 + 3 rhythm | 3x4 + II | 6x2 + II |
+| --- | --- | --- | --- | --- |
+| first version (grid rectification, YOLO at 1280) | −4.4 | 19.4 | 10.8 | 20.4* |
+| **final (content rectification, YOLO at 1024, LeadNet)** | **11.4** | **16.5** | **16.2** | **15.7** |
+| final with the page U-Net instead of LeadNet | 7.1 | 15.2 | 15.1 | 14.5 |
+
+(*few pages; the first version was unstable across runs.) The gap to the perfect-input ceiling (~24–26 dB with true
+boxes) comes mainly from rectification of rotated, wrinkled pages.
+
 ## Downstream classifier
 
 * **Labels**: the standard PTB-XL superclasses (NORM, MI, STTC, CD, HYP: any diagnostic SCP statement mapping
@@ -338,7 +371,7 @@ src/ecgdigit/
   layout/fixed.py      fixed 3x4 + rhythm layout estimation
   layout/yolo.py       YOLO layout detector, name/pulse pairing, dataset builder
   layout/lead_names.py lead-name reader CNN
-  layout/detected.py   geometry from detected boxes (any layout), pulse gain correction
+  layout/detected.py   geometry from detected boxes, standard durations, rotation/scale from content
   data/kaggle_ecg.py   competition data access
   segment/             models (U-Net, SegFormer), data/augmentations, losses, tiled inference,
                        training, TorchScript/ONNX export

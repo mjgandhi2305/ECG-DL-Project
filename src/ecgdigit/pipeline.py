@@ -17,10 +17,11 @@ import numpy as np
 
 from .digitise import digitise_probs
 from .extract import LeadTrace
-from .layout.detected import geom_from_boxes, pulse_gain_correction
+from .layout.detected import (estimate_rotation_from_traces, estimate_scale_from_detections, geom_from_boxes,
+                              pulse_gain_correction)
 from .layout.fixed import build_geom, estimate_layout
 from .quality import LeadQuality, assess_lead
-from .rectify import rectify
+from .rectify import find_page_quad, rectify, warp_quad
 from .rectify import grid_response
 from .registration import refine_with_template_grid, register_sift, sift_features, warp_to_ref
 from .render import PageGeom
@@ -100,12 +101,46 @@ class Digitiser:
         s = CANONICAL_PX_PER_MM / r.px_per_mm
         return cv2.resize(r.image, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
 
+    def rectify_by_content(self, img: np.ndarray, page_width: int = 2200, min_angle: float = 0.15,
+                           min_scale_err: float = 0.02):
+        """Generic rectification measured from the ECG itself (needs the layout detector).
+
+        1. warp the paper sheet flat if its outline is visible, resize to the standard width
+        2. pass 1: detect leads/pulses, predict the curve map; rotation from the traces'
+           baseline slopes, scale from pulse heights (1 mV = 10 mm) and lead widths
+           (2.5/5/10 s); grid heuristics are not used (they fail on dense 12x1 pages)
+        3. if the page is tilted or off-scale, correct it and detect again
+        Returns (page, detections on that page).
+        """
+        quad = find_page_quad(img)
+        page = warp_quad(img, quad)[0] if quad is not None else img
+        s0 = page_width / page.shape[1]
+        page = cv2.resize(page, None, fx=s0, fy=s0, interpolation=cv2.INTER_AREA if s0 < 1 else cv2.INTER_LINEAR)
+        dets = self.detector.leads(page)
+        curve = self.predicts[0](cv2.cvtColor(page, cv2.COLOR_BGR2RGB))[0]
+        angle = estimate_rotation_from_traces(curve, [d.box for d in dets]) or 0.0
+        scale = estimate_scale_from_detections([d.box for d in dets], [d.pulse_box for d in dets if d.pulse_box is not None],
+                                               CANONICAL_PX_PER_MM) or 1.0
+        if abs(angle) < min_angle and abs(scale - 1) < min_scale_err:
+            return page, dets
+        h, w = page.shape[:2]
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        M = cv2.getRotationMatrix2D((w / 2, h / 2), -angle, scale)
+        M[0, 2] += nw / 2 - w / 2
+        M[1, 2] += nh / 2 - h / 2
+        page = cv2.warpAffine(page, M, (nw, nh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return page, self.detector.leads(page)
+
     def __call__(self, img_bgr: np.ndarray, fs: int = 500, mode: str = "template",
                  adapt_layout: bool = False) -> Result:
         page = self.rectify_template(img_bgr) if mode == "template" else None
         used = "template" if page is not None else "generic"
+        dets = None
         if page is None:
-            page = self.rectify_generic(img_bgr)
+            if self.detector is not None:
+                page, dets = self.rectify_by_content(img_bgr)
+            else:
+                page = self.rectify_generic(img_bgr)
         rgb = cv2.cvtColor(page, cv2.COLOR_BGR2RGB)
         member_probs = [p(rgb) for p in self.predicts]
         probs = np.mean(member_probs, 0) if (len(member_probs) > 1 and self.ensemble_signal == "mean") \
@@ -114,7 +149,7 @@ class Digitiser:
         if used == "template" and not adapt_layout:
             geom = self.canon.geom()
         elif used == "generic" and self.detector is not None:
-            dets = self.detector.leads(page)
+            dets = dets if dets is not None else self.detector.leads(page)
             geom = geom_from_boxes([(d.name, d.box) for d in dets], CANONICAL_PX_PER_MM, *page.shape[:2])
             gain = pulse_gain_correction([d.pulse_box for d in dets if d.pulse_box is not None], CANONICAL_PX_PER_MM)
             det_box = {}

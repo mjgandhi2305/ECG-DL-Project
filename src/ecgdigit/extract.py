@@ -89,6 +89,8 @@ class LeadTrace:
     column_conf: np.ndarray  # trace probability along the path, per pixel column
     coverage: float  # fraction of columns where the path sits on confident trace
     mean_conf: float
+    x_px: np.ndarray | None = None  # extracted path in the coordinates of the probability map
+    y_px: np.ndarray | None = None
 
 
 def extract_lead(
@@ -129,4 +131,5 @@ def extract_lead(
     return LeadTrace(
         lead=geom.lead, t0=geom.t0, t1=geom.t1, signal_mv=sig.astype(np.float32), column_conf=conf,
         coverage=float(np.mean(conf > conf_thresh)), mean_conf=float(np.mean(conf)),
+        x_px=np.arange(xa, xb).astype(np.float32), y_px=y.astype(np.float32),
     )

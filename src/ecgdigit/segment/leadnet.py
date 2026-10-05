@@ -194,4 +194,6 @@ def extract_with_leadnet(model, page_rgb: np.ndarray, g, px_per_mm: float, fs: i
     prob, top, left = predict_lead(model, page_rgb, box, device=device, amp=amp)
     g2 = LeadGeom(g.lead, g.t0, g.t1, g.x0 - left, g.x1 - left,
                   None if g.baseline_y is None else g.baseline_y - top, 0.0, float(prob.shape[0]))
-    return extract_lead(prob, g2, px_per_mm, fs, **kw)
+    tr = extract_lead(prob, g2, px_per_mm, fs, **kw)
+    tr.x_px, tr.y_px = tr.x_px + left, tr.y_px + top  # back to page coordinates
+    return tr
