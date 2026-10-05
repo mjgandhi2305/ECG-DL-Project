@@ -31,7 +31,8 @@ import sys
 import tempfile
 import time
 import traceback
-from multiprocessing import Pool
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import cv2
@@ -188,6 +189,8 @@ def main():
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--layout-weights", default="", help="comma weights for 3x4+II,3x4+3R,6x2+II,12x1")
     ap.add_argument("--per-lead", action="store_true", help="also store each lead's own curve (leads/*.npz)")
+    ap.add_argument("--time-budget-h", type=float, default=10.5, help="stop cleanly after this many hours")
+    ap.add_argument("--stall-min", type=float, default=10.0, help="restart the pool if no image finishes for this long")
     a = ap.parse_args()
 
     out = Path(a.out).resolve()
@@ -204,16 +207,50 @@ def main():
             for k, (e, o) in enumerate(zip(ids, opts)) if k % n == i]
     print(f"{len(jobs)} images -> {out}", flush=True)
 
-    rows = []
-    t0 = time.time()
-    with Pool(a.workers, initializer=_init_worker, initargs=(str(Path(a.kit).resolve()),)) as pool:
-        for k, r in enumerate(pool.imap_unordered(generate_one, jobs), 1):
-            rows.append(r)
-            if k % 50 == 0 or k == len(jobs):
-                df = pd.DataFrame(rows)
-                df.to_csv(out / f"index_{i}.csv", index=False)
-                print(f"[{k}/{len(jobs)}] ok {df.ok.mean():.3f}  {(time.time() - t0) / k:.1f} s/img (wall, all workers)",
-                      flush=True)
+    rows, t0 = [], time.time()
+    pending = list(jobs)
+    deadline = t0 + a.time_budget_h * 3600
+
+    def checkpoint():
+        df = pd.DataFrame(rows)
+        df.to_csv(out / f"index_{i}.csv", index=False)
+        print(f"[{len(rows)}/{len(jobs)}] ok {df.ok.mean():.3f}  {(time.time() - t0) / max(1, len(rows)):.1f} s/img "
+              f"(wall, all workers)", flush=True)
+
+    # Hang-proof pool: a crashed worker (BrokenProcessPool) or no progress for
+    # --stall-min minutes restarts the pool and skips the in-flight images; the time
+    # budget stops cleanly before Kaggle's 12 h limit, so the output is always saved.
+    while pending and time.time() < deadline:
+        ex = ProcessPoolExecutor(a.workers, initializer=_init_worker, initargs=(str(Path(a.kit).resolve()),))
+        futs = {ex.submit(generate_one, j): j for j in pending}
+        restarted = False
+        try:
+            while futs and time.time() < deadline:
+                done, _ = wait(futs, timeout=a.stall_min * 60, return_when=FIRST_COMPLETED)
+                if not done:
+                    raise TimeoutError(f"no image finished in {a.stall_min} min")
+                for f in done:
+                    job = futs.pop(f)
+                    pending.remove(job)
+                    rows.append(f.result())
+                    if len(rows) % 50 == 0:
+                        checkpoint()
+        except (BrokenProcessPool, TimeoutError) as e:
+            restarted = True
+            stuck = [j for f, j in futs.items() if f.running()]
+            for j in stuck:  # skip the images that were in flight
+                pending.remove(j)
+                rows.append({"name": f"syn_{j[0]:05d}_{j[3]['seed'] % 100000:05d}", "ecg_id": j[0], "layout": j[3]["layout"],
+                             "ok": False, "error": f"{type(e).__name__}: {e}"})
+            print(f"pool restarted ({type(e).__name__}: {e}); skipped {len(stuck)} in-flight images", flush=True)
+        finally:
+            for p in getattr(ex, "_processes", {}).values():  # stuck workers must not block shutdown
+                if restarted:
+                    p.kill()
+            ex.shutdown(wait=not restarted, cancel_futures=True)
+    if pending:
+        print(f"time budget reached: {len(pending)} images not generated", flush=True)
+    checkpoint()
     df = pd.DataFrame(rows)
     print(df.groupby("layout").ok.agg(["mean", "size"]))
     if "error" in df:
