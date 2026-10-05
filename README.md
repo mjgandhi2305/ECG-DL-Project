@@ -298,8 +298,19 @@ boxes) comes mainly from rectification of rotated, wrinkled pages.
 * classifier probabilities and alerts above the tuned thresholds,
 * exports: CSV (common 10 s time base, NaN outside each lead's printed window) and WFDB (.hea/.dat, zipped).
 
-`artifacts/app/` holds `model.onnx` (segmentation), `canonical/` (template + layout), `classifier.onnx`
-and `classifier.json` (classes, thresholds). All are produced by the training and export scripts, and none are committed.
+`artifacts/app/` (produced by the training/export scripts, not committed) holds the best model of each kind:
+
+| file | model | why this one |
+| --- | --- | --- |
+| `model.onnx` | U-Net page model (val 18.2 dB) | beats SegFormer on every image type |
+| `segformer_ts.pt` | SegFormer | only as a second opinion: its disagreement with U-Net feeds the quality flags (AUROC 0.867 vs 0.839 single-model) |
+| `canonical/` | page template + layout constants | template-mode rectification |
+| `yolo.pt`, `name_reader.pt` | YOLO lead/pulse/name detector, lead-name reader | generic mode (any layout) |
+| `leadnet.pt` | LeadNet (original, synthetic-trained) | generic-mode extraction; the competition fine-tune was worse |
+| `classifier.onnx`, `classifier.json` | PTB-XL classifier + tuned thresholds | test AUROC 0.930 |
+| `quality_model.json` | calibrated logistic P(lead unreliable) | ensemble + single-model variants |
+
+Runtime on an M4 Pro: ~7.6 s per page in template mode (U-Net on ONNX/CPU, SegFormer on MPS), ~9 s in generic mode.
 
 **Label generation at scale (Kaggle, 4 CPU shards, ~45 s per record).** QC pass rate by image type,
 from shards 0–1 (489 records):

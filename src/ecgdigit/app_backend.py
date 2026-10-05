@@ -80,7 +80,17 @@ class ECGApp:
                 lead_model = build_leadnet(pretrained=False)
                 lead_model.load_state_dict(torch.load(art / "leadnet.pt", map_location="cpu")["model"])
                 lead_model = lead_model.eval().to(device)
-        self.digitiser = Digitiser(predict, Canonical.load(art / "canonical"), quality_model=qm,
+        # Optional second opinion for the quality flags: SegFormer's disagreement with U-Net gives
+        # each lead a predicted SNR (calibrated AUROC 0.867 vs 0.839 single-model). The signal
+        # itself still comes from U-Net (ensemble_signal="first").
+        predictors = [predict]
+        if (art / "segformer_ts.pt").exists():
+            import torch
+
+            dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+            segformer = torch.jit.load(str(art / "segformer_ts.pt"), map_location=dev).eval()
+            predictors.append(lambda rgb: predict_page(segformer, rgb, device=dev))
+        self.digitiser = Digitiser(predictors, Canonical.load(art / "canonical"), quality_model=qm,
                                    layout_detector=detector, lead_model=lead_model, device=device)
         self.clf = _onnx_session(art / "classifier.onnx") if (art / "classifier.onnx").exists() else None
         meta = art / "classifier.json"
