@@ -118,8 +118,10 @@ def extract_lead(
     baseline = geom.baseline_y if geom.baseline_y is not None else float(np.median(y))
     mv = (baseline - y) / (GAIN_MM_PER_MV * px_per_mm)
 
-    # pixel column centre -> time, then resample on the sample grid of [t0, t1)
-    px_per_s = PAPER_SPEED_MM_PER_S * px_per_mm
+    # pixel column centre -> time, then resample on the sample grid of [t0, t1). The time
+    # scale is the lead's own width over its duration (equal to 25 mm/s x px_per_mm for the
+    # fixed layouts; per-lead for detected boxes with snapped standard durations)
+    px_per_s = (geom.x1 - geom.x0) / (geom.t1 - geom.t0) if geom.t1 > geom.t0 else PAPER_SPEED_MM_PER_S * px_per_mm
     t_cols = geom.t0 + (np.arange(xa, xb) + 0.5 - geom.x0) / px_per_s
     i0, i1 = int(round(geom.t0 * fs)), int(round(geom.t1 * fs))
     t_samples = np.arange(i0, i1) / fs

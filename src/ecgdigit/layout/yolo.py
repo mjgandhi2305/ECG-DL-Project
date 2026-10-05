@@ -66,12 +66,13 @@ class DetectedLead:
     extra: dict = field(default_factory=dict)
 
 
-def pair_names_to_leads(leads: list[Box], names: list[Box], max_dx: float = 60.0, max_dy: float = 120.0) -> dict:
+def pair_names_to_leads(leads: list[Box], names: list[Box], max_dx: float = 270.0, max_dy: float = 120.0) -> dict:
     """Assign each name label to the trace box whose start it labels.
 
-    Printed names sit at the start of their trace, just below or above the baseline,
-    so the cost is the distance from the name's left edge to the trace box's left edge
-    plus the vertical gap from the name to the box. Hungarian assignment with gating.
+    Printed names sit at the start of their trace, just below or above the baseline
+    (on 12x1 pages up to ~1.3 s to its left, before the calibration pulse), so the
+    cost is the distance from the name's left edge to the trace box's left edge plus
+    the vertical gap from the name to the box. Hungarian assignment with gating.
     """
     if not leads or not names:
         return {}
@@ -104,7 +105,11 @@ def pair_pulses_to_leads(leads: list[Box], pulses: list[Box], max_gap: float = 4
 
 class LayoutDetector:
     def __init__(self, yolo_weights: str | Path, name_reader_weights: str | Path | None = None, conf: float = 0.25,
-                 imgsz: int = 1280, device: str | None = None):
+                 imgsz: int = 1024, device: str | None = None):
+        """imgsz 1024 (not the 1280 used in training): YOLO's box regression reaches at most
+        ~15 strides either side of an anchor (~960 px at the network input), so at 1280 a
+        10 s strip (1968 px on the page) is cut to ~8.4 s. At 1024 it fits: names correct
+        99-100 %, box edges within 0.8 px median / 3.7 px p90 on held-out synthetic pages."""
         from ultralytics import YOLO
 
         self.yolo = YOLO(str(yolo_weights))

@@ -58,9 +58,23 @@ def geom_from_boxes(boxes: list[tuple[str | None, np.ndarray]], px_per_mm: float
     for k in np.argsort(cy * 10 + xyxy[:, 0] / W):  # reading order
         x0, y0, x1, y1 = xyxy[k]
         t0 = (x0 - row_x0[row[k]]) / px_per_s
-        geom.leads.append(LeadGeom(names[k], float(t0), float(t0 + (x1 - x0) / px_per_s), float(x0), float(x1),
+        dur = snap_duration((x1 - x0) / px_per_s)
+        geom.leads.append(LeadGeom(names[k], float(t0), float(t0 + dur), float(x0), float(x1),
                                    None, max(0.0, y0 - margin), min(float(H), y1 + margin)))
     return geom
+
+
+STANDARD_DURATIONS = (2.5, 5.0, 10.0)
+
+
+def snap_duration(seconds: float, tol: float = 0.08) -> float:
+    """Printed leads last 2.5, 5 or 10 s. Within +/-8 % of one of those, use it: a lead's
+    time axis is then its own box width over a known duration, so small box or page-scale
+    errors no longer stretch the signal (a 0.5 % stretch already drifts QRS by ~25 ms)."""
+    for d in STANDARD_DURATIONS:
+        if abs(seconds - d) <= tol * d:
+            return d
+    return seconds
 
 
 def pulse_gain_correction(pulse_boxes: list[np.ndarray], px_per_mm: float, line_px: float = 2.0) -> float:
