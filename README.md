@@ -35,7 +35,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 2 | YOLO layout detector (lead / pulse / name) + lead-name reader | ✅ mAP50 0.995 / mAP50-95 0.941; names 99.9 % |
 | 2 | Generic mode (any layout): content-based rectification + YOLO + LeadNet | ✅ 11–17 dB median lead SNR on held-out synthetic pages |
 | 2 | LeadNet: lead-conditioned extraction for overlapping leads | ✅ trained; 12x1 median lead SNR 14.8 → 26.8 dB |
-| 2 | Synthetic pages: patched ecg-image-kit, 4 layouts | ✅ 4k per-lead pages (2nd account); the 10k main-account run hung and was stopped at Kaggle's 12 h limit |
+| 2 | Synthetic pages: patched ecg-image-kit, 4 layouts | ✅ 4k per-lead pages (2nd account) + 2.5k re-run of shard 0 (main) |
 | 3 | Per-lead uncertainty: U-Net/SegFormer disagreement + calibrated logistic P(unreliable) | ✅ test AUROC 0.867 for bad leads; per-lead decisions still noisy |
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ✅ κ 0.73–0.98, AUROC almost unchanged |
@@ -240,6 +240,14 @@ On competition pages (template mode, official metric, 4 local records × 9 types
 LeadNet, and template mode / the Kaggle submission keep the page U-Net. A minority of leads still have large
 jumps (>40 px) with both models (LeadNet halves them: 57 vs 111 of 316). These are what the quality flags
 must catch.
+
+**Why the first 10k run hung, and the fix.** `multiprocessing.Pool` waits forever when a worker process dies, so
+all four main-account shards hung until Kaggle killed them at 12 h, and the output was lost. The generator now uses
+`ProcessPoolExecutor` with stall detection (no finished image for 10 min → restart the pool and skip the in-flight
+images) and a 10.5 h time budget. The re-run of shard 0 hit exactly this case: after ~3.5 h the log shows
+*"BrokenProcessPool: a process in the process pool was terminated abruptly"*. The pool restarted and the run
+finished: **2,499 / 2,500 pages, 100 % OK** (3x4+II 964, 3x4+3R 526, 6x2 514, 12x1 495), ~5.2 s per page on Kaggle's
+4 CPUs.
 
 **YOLO results** (YOLO11s, 60 epochs at 1280 px on 2,653 synthetic pages, 140 held-out pages): mAP50 **0.995**,
 mAP50-95 **0.941** (lead trace 0.845, calibration pulse 0.995, lead name 0.983). The name reader is **99.9 %**
