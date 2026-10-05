@@ -22,7 +22,8 @@ DISCLAIMER = ("Research prototype for a course project. Not a medical device. "
               "Do not use for clinical decisions.")
 
 
-def build(app: ECGApp) -> gr.Blocks:
+def build(app: ECGApp, examples: list[list] | None = None) -> gr.Blocks:
+    """examples: optional [[image_path, fs, mode], ...] shown as one-click demos."""
     def run(image, fs, mode):
         if image is None:
             raise gr.Error("Upload a photo or scan of a 12-lead ECG first.")
@@ -53,6 +54,9 @@ def build(app: ECGApp) -> gr.Blocks:
             table = gr.Dataframe(label="Per-lead quality")
             probs = gr.Label(label="Classifier probabilities (PTB-XL)", num_top_classes=6)
         files = gr.File(label="Export (CSV, WFDB)", file_count="multiple")
+        if examples:
+            gr.Examples(examples=examples, inputs=[img, fs, mode],
+                        label="Examples: synthetic ECG pages generated from PTB-XL (CC-BY 4.0) with ecg-image-kit")
         btn.click(run, [img, fs, mode], [overlay, plot, table, summary, probs, files])
     return demo
 

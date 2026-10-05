@@ -43,6 +43,7 @@ Project spec: [`Claude.md`](Claude.md).
 | 3 | PTB-XL classifier (5 superclasses + AFib, layout-masked, xresnet1d50) | ✅ trained: test macro AUROC 0.930 |
 | 3 | Digitised-vs-original diagnosis agreement (folds 9–10) | ✅ κ 0.73–0.98, AUROC almost unchanged |
 | 4 | Gradio app: overlay, 12-lead plot, quality table (P(unreliable)), alerts, CSV/WFDB export | ✅ trained models; template + generic mode |
+| 4 | Public hosting: Hugging Face Space bundle (`deploy/`), template rebuilt from ecg-image-kit, synthetic examples | ✅ staged and tested locally; ⏸ on hold (HF now requires PRO for Gradio Spaces) |
 
 ---
 
@@ -323,6 +324,41 @@ boxes) comes mainly from rectification of rotated, wrinkled pages.
 
 Runtime on an M4 Pro: ~7.6 s per page in template mode (U-Net on ONNX/CPU, SegFormer on MPS), ~9 s in generic mode.
 
+### Hosting (Hugging Face Space, on hold)
+
+`deploy/` turns the app into a self-contained Hugging Face Space:
+
+* `deploy/hf_space/`: Space entry point (`app.py`), Space card (`README.md`), pinned CPU requirements
+  (torch 2.14.1+cpu, same versions as the dev env) and system packages.
+* `deploy/push_space.py`: stages `src/ecgdigit` + the Gradio UI + an allow-list of `artifacts/app` models +
+  example pages into `outputs/hf_space/`, then uploads with `huggingface_hub`. `--dry-run` only stages.
+  It refuses to publish the competition-derived page template.
+* `deploy/make_examples.sh`: renders the 4 example pages with ecg-image-kit from **held-out PTB-XL fold-10
+  records** (CC-BY 4.0): AFib 3x4+II (wrinkled photo look), anterior MI 6x2+II, normal 12x1, MI + LVH + ischaemia
+  3x4+3R. No competition image is published.
+* **Template rebuilt from ecg-image-kit** (`scripts/make_template.py --kit-renders`): median of 8 clean kit
+  renders with the traces in-painted (from the kit's `plotted_pixels`) and the header filled with blank grid
+  copied 8 major squares lower (same phase). It lines up with the competition template to < 0.01 px, and
+  template-mode SNR on the 4 local records × 9 types is **18.7 dB vs 18.4 dB** with the competition template.
+  The app now uses this template; the Kaggle submission keeps the competition one.
+
+Checks before upload: the staged Space ran end to end through Gradio (`gradio_client`). On CPU only with 2 threads
+(like the free Space hardware) it takes 31–39 s per page, and all 4 examples get the right alerts (AFib p = 0.89;
+MI + ST/T; no alert on the normal ECG; MI p = 1.00 on the MI/LVH page). The upload itself was refused:
+Hugging Face now requires a PRO subscription for Gradio/Docker Spaces on CPU, so hosting is on hold. Once the
+account has PRO, `python deploy/push_space.py` publishes `huggingface.co/spaces/mjgandhi2305/ecg-photo-digitiser`.
+
+**Found while choosing the examples (generic mode, not fixed yet).** On a 3x4+3R page whose V1 rhythm strip has
+very large baseline wander, YOLO adds a second, low-confidence box (0.61) over the V1 strip. The "II" label is
+then paired with that box, so lead II and V1 are read from the same row (II −9.1 dB) and the real II strip is
+left unnamed. The quality model does not flag it. Very high-voltage pages (LVH) can also mix up the rhythm
+strips. A stricter duplicate-box NMS is not a safe fix: real lead boxes overlap with IoU up to 0.85 on 12x1
+pages and 0.67 on 3x4+3R pages (synthetic ground truth). Checking for two leads that trace the same path would be
+safer.
+
+Bug fixed on the way: in generic mode a lead's estimated end time can overshoot 10 s by one sample, which crashed
+the classifier input (`classifier_input` now clamps to the 10 s window).
+
 **Label generation at scale (Kaggle, 4 CPU shards, ~45 s per record).** QC pass rate by image type,
 from shards 0–1 (489 records):
 
@@ -400,7 +436,7 @@ src/ecgdigit/
 scripts/
   make_labels.py       build canonical-frame training data (registration + QC)
   match_ptbxl.py       competition record → PTB-XL ecg_id, split by PTB-XL folds
-  make_template.py     page template + layout constants for test-time rectification
+  make_template.py     page template + layout constants (competition renders, or ecg-image-kit renders)
   predict_submission.py  offline submission writer
   make_synthetic.py    synthetic pages with the patched ecg-image-kit
   setup_ecg_image_kit.sh  clone ecg-image-kit at the pinned commit + apply our patch
@@ -411,6 +447,10 @@ kaggle/
   push_models.py       upload TorchScript weights + template as mitengandhi/ecgdigit-models
   kernels.py           define / push / poll / download the Kaggle kernels
 app/app.py             Gradio UI
+deploy/
+  hf_space/            Hugging Face Space entry point, card, pinned CPU requirements
+  push_space.py        assemble code + models + examples into a Space and upload it
+  make_examples.sh     render the Space's example pages from held-out PTB-XL records
 configs/               training configs (unet.yaml, segformer.yaml, debug_local.yaml)
 third_party_patches/   ecg-image-kit.patch
 tests/                 pytest: metric vs official doctests, extraction round-trips, layout masking, box pairing

@@ -584,6 +584,13 @@ A public score of 15.44 would rank about 853 of 1,425 teams (median 16.47, top 2
   conda run -n ecg python app/app.py --artifacts artifacts/app --port 7860   # → http://127.0.0.1:7860
   ```
 
+- **Public hosting (Hugging Face Space, on hold).** `deploy/push_space.py` packs the `ecgdigit` package, the
+  Gradio UI, the models and 4 example pages into a Space (pinned CPU requirements) and uploads it. To publish
+  nothing derived from competition images, the page template was rebuilt from ecg-image-kit renders (aligned with
+  the competition template to < 0.01 px; template-mode SNR 18.7 vs 18.4 dB on the local records). The examples are
+  rendered from held-out PTB-XL records (`deploy/make_examples.sh`). On 2 CPU threads a page takes 31–39 s. The
+  upload is on hold because Hugging Face now requires a PRO subscription for Gradio Spaces on CPU.
+
 - **Kaggle submission** (`kaggle/kernels/ecg-submit`). Offline (no internet), using a TorchScript model, so only
   torch / OpenCV / NumPy / SciPy / pandas are needed. Each lead is resampled to exactly the requested number of rows.
   ~6–8 s per image on a T4.
@@ -623,7 +630,11 @@ A public score of 15.44 would rank about 853 of 1,425 teams (median 16.47, top 2
   biggest remaining lever.
 - **Per-lead quality flags are noisy.** A learned per-lead quality network (lead crop + probability strip →
   predicted SNR) would make "re-take this lead" decisions more reliable.
-- **Generic mode** still loses ~8–10 dB to perfect-input ceilings on rotated, wrinkled pages.
+- **Generic mode** still loses ~8–10 dB to perfect-input ceilings on rotated, wrinkled pages. When a rhythm strip
+  has very large baseline wander, YOLO can add a duplicate box over it. A lead label is then paired with the
+  duplicate, so two leads are read from the same row, and the quality flags do not catch it. A check for two leads
+  tracing the same path would fix this. A stricter box-overlap filter would not, because real boxes overlap
+  heavily on 12x1 pages.
 - The classifier has only been validated on PTB-XL-derived data; it is a research prototype, **not a medical
   device**.
 

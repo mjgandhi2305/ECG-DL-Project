@@ -103,7 +103,10 @@ class ECGApp:
             if l not in LEADS:  # unnamed lead from generic mode
                 continue
             tr = res.traces[l]
-            i0, i1 = int(round(tr.t0 * 100)), int(round(tr.t1 * 100))
+            # generic-mode time offsets can overshoot the 10 s window by a sample
+            i0, i1 = max(0, int(round(tr.t0 * 100))), min(1000, int(round(tr.t1 * 100)))
+            if i1 <= i0:
+                continue
             src_t = tr.t0 + np.arange(sig.size) / res.fs
             x[LEADS.index(l), i0:i1] = np.interp(np.arange(i0, i1) / 100.0, src_t, sig)
         return apply_layout(x)[None]
