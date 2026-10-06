@@ -106,7 +106,7 @@ def extract_lead(
 
     Expects a column-wise curve map (one thin peak per column at the signal value),
     not a full-stroke mask. Strokes make steep QRS edges ambiguous and the path cuts
-    peak tips; see README, "Why a column-wise target".
+    peak tips; see docs/DEVELOPMENT_LOG.md, "Key findings".
     """
     H, W = prob.shape
     xa, xb = max(0, int(np.floor(geom.x0))), min(W, int(np.ceil(geom.x1)))

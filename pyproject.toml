@@ -33,7 +33,17 @@ train = [
     "onnxscript",
     "kornia",
 ]
-app = ["gradio>=4.40", "onnxruntime"]
+# everything the Gradio app needs for inference (models are loaded from artifacts/app)
+app = [
+    "gradio>=4.40",
+    "onnxruntime",
+    "torch>=2.4",
+    "torchvision",
+    "segmentation-models-pytorch>=0.3.4",
+    "albumentations",
+    "ultralytics",
+    "wfdb",
+]
 dev = ["pytest", "kaggle"]
 
 [tool.setuptools.packages.find]

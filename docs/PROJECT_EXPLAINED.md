@@ -4,8 +4,8 @@ This document explains the project end to end: **what problem it solves, which t
 system is built, and exactly what happens at every step of the pipeline**, with the reasoning behind each design
 choice and the measured results that justified it.
 
-Code: [`github.com/mjgandhi2305/ECG-DL-Project`](https://github.com/mjgandhi2305/ECG-DL-Project) · Short status
-and results: [`README.md`](../README.md)
+Code: [`github.com/mjgandhi2305/ECG-DL-Project`](https://github.com/mjgandhi2305/ECG-DL-Project) · Overview and
+how to run: [`README.md`](../README.md) · Every experiment and result: [`DEVELOPMENT_LOG.md`](DEVELOPMENT_LOG.md)
 
 ---
 
